@@ -545,18 +545,25 @@ async function renderDay() {
   renderPrintTable(rows, extras);
 }
 
-// 인쇄용: 한 줄에 한 건씩 촘촘한 표
+// 인쇄용: A4 세로에 한 줄 한 건. 하루만 볼 때는 날짜를 제목에만 두고, 장비·의류는 한 칸으로 합친다.
 function renderPrintTable(rows, extras) {
   var showStore = state.storeFilter === 'all';
-  $('#print-box').innerHTML = '<table class="print-table"><thead><tr><th>날짜</th><th>시간</th>' + (showStore ? '<th>매장</th>' : '') +
-    '<th>이름</th><th>전화</th><th>리프트권</th><th>장비</th><th>의류</th><th>강습</th><th>입금</th><th>금액</th><th>메모</th></tr></thead><tbody>' +
+  var showDate = state.from !== state.to;
+  $('#print-box').innerHTML = '<table class="print-table"><colgroup><col class="c-time">' + (showStore ? '<col class="c-store">' : '') +
+    '<col class="c-name"><col class="c-phone"><col class="c-lift"><col class="c-rent"><col class="c-lesson"><col class="c-dep"><col class="c-price"><col class="c-memo"></colgroup>' +
+    '<thead><tr><th>' + (showDate ? '날짜·시간' : '시간') + '</th>' + (showStore ? '<th>매장</th>' : '') +
+    '<th>이름</th><th>전화</th><th>리프트권</th><th>렌탈</th><th>강습</th><th>입금</th><th>금액</th><th>메모</th></tr></thead><tbody>' +
     rows.map(function (r) {
-      var lift = reservationLines(r, extras).map(function (l) { return l.label.replace('권', '') + ' ' + peopleText(l.adult, l.child); }).join(', ');
+      var lift = reservationLines(r, extras).map(function (l) { return l.label.replace('시간권', 'h') + ' ' + peopleText(l.adult, l.child); }).join(', ');
+      var equip = (r.equip_normal || 0) + (r.equip_premium || 0);
+      var cloth = (r.cloth_normal || 0) + (r.cloth_premium || 0);
+      var rent = [equip ? '장' + equip : '', cloth ? '의' + cloth : ''].filter(Boolean).join('·');
       var memo = [r.memo, r.admin_memo].filter(Boolean).join(' / ');
-      return '<tr><td>' + esc(r.visit_date.slice(5)) + '</td><td>' + esc(r.visit_time) + '</td>' + (showStore ? '<td>' + esc(store(r.store_id).name) + '</td>' : '') +
-        '<td>' + esc(r.name) + '</td><td>' + esc(formatPhone(r.phone)) + '</td><td class="wrap">' + esc(lift) + '</td>' +
-        '<td>' + (((r.equip_normal || 0) + (r.equip_premium || 0)) || '') + '</td><td>' + (((r.cloth_normal || 0) + (r.cloth_premium || 0)) || '') + '</td>' +
-        '<td class="wrap">' + esc(lessonText(r)) + '</td><td>' + esc(r.deposit_status) + '</td><td class="num">' + (r.total_price ? won(r.total_price) : '') + '</td><td class="wrap">' + esc(memo) + '</td></tr>';
+      var when = (showDate ? Number(r.visit_date.slice(5, 7)) + '/' + Number(r.visit_date.slice(8, 10)) + ' ' : '') + (r.visit_time || '');
+      return '<tr><td>' + esc(when) + '</td>' + (showStore ? '<td>' + esc(store(r.store_id).name) + '</td>' : '') +
+        '<td class="wrap">' + esc(r.name) + '</td><td>' + esc(formatPhone(r.phone)) + '</td><td class="wrap">' + esc(lift) + '</td>' +
+        '<td>' + esc(rent) + '</td><td class="wrap">' + esc(lessonText(r)) + '</td><td>' + esc(r.deposit_status) + '</td>' +
+        '<td class="num">' + (r.total_price ? won(r.total_price) : '') + '</td><td class="wrap">' + esc(memo) + '</td></tr>';
     }).join('') + '</tbody></table>';
 }
 
