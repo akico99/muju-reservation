@@ -116,6 +116,12 @@ main { padding: 18px 20px; max-width: 1280px; margin: 0 auto; padding-bottom: 10
 .chip b { font-weight: 700; }
 .chip.lift { background: #e8f0fc; color: #173e78; }
 .chip.lesson { background: #fdf0e1; color: #7a4100; }
+.chip.room { display: inline-block; background: #eef6ee; color: #1f5a2a; white-space: normal; line-height: 1.6; }
+.chip.room b { white-space: nowrap; }
+.nowrap { white-space: nowrap; }
+.room-pay { display: inline-block; padding: 1px 7px; border-radius: 6px; font-size: 13px; font-weight: 700; white-space: nowrap; }
+.room-pay.paid { background: #1f8a3b; color: #fff; }
+.room-pay.unpaid { background: #d93025; color: #fff; }
 .res-pay { grid-area: pay; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .res-pay select { font-size: 16px; padding: 6px 10px; min-height: 40px; }
 .res-price { font-weight: 700; font-size: 18px; }
@@ -163,6 +169,10 @@ label > select.dep { border-radius: 10px; font-size: 17px; }
 .panel { background: var(--card); border-radius: var(--radius); padding: 14px 16px; display: grid; gap: 12px; }
 .panel h3 { margin: 0; font-size: 17px; }
 .panel > .btn { justify-self: start; }
+.panel > * { min-width: 0; }
+.price-table { table-layout: fixed; }
+.price-table th:first-child { width: 80px; }
+.price-table input { width: 100%; max-width: 120px; min-width: 0; }
 .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .notice { background: var(--warn-soft); border-radius: 10px; padding: 10px 12px; font-size: 15px; }
@@ -240,6 +250,16 @@ label > .stepper { align-self: flex-start; }
   .lesson-quick .btn { padding: 10px 4px; }
   .data-table .hide-m { display: none; }
   .data-table th, .data-table td { padding: 10px 6px; white-space: nowrap; }
+  .price-table th, .price-table td { white-space: normal; padding: 8px 3px; word-break: keep-all; }
+  .price-table th:first-child { width: 58px; }
+  .price-table input { padding: 8px 4px; font-size: 15px; text-align: right; }
+}
+
+/* 작은 휴대폰 */
+@media (max-width: 380px) {
+  .range { grid-template-columns: 36px minmax(0, 1fr) minmax(0, 1fr) 36px; gap: 4px; }
+  .date-field input { font-size: 15px; padding: 8px 3px; }
+  .price-table input { font-size: 14px; padding: 8px 2px; }
 }
 
 /* 인쇄: A4 세로, 한 줄에 한 건 (칸 너비 고정, 긴 칸만 줄바꿈) */
@@ -265,7 +285,7 @@ label > .stepper { align-self: flex-start; }
   .print-table .c-name { width: 8.5%; }
   .print-table .c-phone { width: 11%; }
   .print-table .c-lift { width: 15%; }
-  .print-table .c-rent { width: 6%; }
+  .print-table .c-rent { width: 8%; }
   .print-table .c-lesson { width: 9%; }
   .print-table .c-dep { width: 7%; }
   .print-table .c-price { width: 7.5%; }
