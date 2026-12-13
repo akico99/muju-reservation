@@ -90,12 +90,16 @@ function storeTag(id) {
   return '<span class="tag store" style="--store:' + esc(s.color) + '">' + esc(s.name) + '</span>';
 }
 function isNolleowa(storeId) { return Number(storeId) === NOLLEOWA_STORE_ID; }
-function depClass(status) {
-  if (status === '취소') return 'cancel';
-  if (status === '입금' || status === 'Npay' || status === '예약 완료') return 'paid';
-  if (status === '5만입금' || status === '부분입금' || status === '예약 완료(미입금)') return 'partial';
-  return 'unpaid';
-}
+// 입금상태별 색: 미입금 빨강, 5만입금 주황, 부분입금 노랑, 입금 초록, Npay 네이버 초록, 취소 회색
+var DEPOSIT_CLASS = {
+  '미입금': 'unpaid', '예약 신청(미입금)': 'unpaid',
+  '5만입금': 'deposit', '예약 완료(미입금)': 'deposit',
+  '부분입금': 'partial',
+  '입금': 'paid', '예약 완료': 'paid',
+  'Npay': 'npay',
+  '취소': 'cancel'
+};
+function depClass(status) { return DEPOSIT_CLASS[status] || 'unpaid'; }
 // 충성도: 그 매장 방문 횟수 1회 하(회색), 2회 중(파랑), 3회 이상 상(초록)
 function loyaltyClass(visits) {
   if (visits >= 3) return 'high';
@@ -562,7 +566,7 @@ function renderPrintTable(rows, extras) {
       var when = (showDate ? Number(r.visit_date.slice(5, 7)) + '/' + Number(r.visit_date.slice(8, 10)) + ' ' : '') + (r.visit_time || '');
       return '<tr><td>' + esc(when) + '</td>' + (showStore ? '<td>' + esc(store(r.store_id).name) + '</td>' : '') +
         '<td class="wrap">' + esc(r.name) + '</td><td>' + esc(formatPhone(r.phone)) + '</td><td class="wrap">' + esc(lift) + '</td>' +
-        '<td>' + esc(rent) + '</td><td class="wrap">' + esc(lessonText(r)) + '</td><td>' + esc(r.deposit_status) + '</td>' +
+        '<td>' + esc(rent) + '</td><td class="wrap">' + esc(lessonText(r)) + '</td><td>' + (depClass(r.deposit_status) === 'unpaid' ? '<b>' + esc(r.deposit_status) + '</b>' : esc(r.deposit_status)) + '</td>' +
         '<td class="num">' + (r.total_price ? won(r.total_price) : '') + '</td><td class="wrap">' + esc(memo) + '</td></tr>';
     }).join('') + '</tbody></table>';
 }
@@ -953,6 +957,7 @@ async function openEditor(existing, prefill) {
     syncPrice();
   }
   function syncNotice() {
+    field('deposit_status').className = 'dep ' + depClass(field('deposit_status').value);
     var box = $('#nol-notice', sheet);
     if (!isNolleowa(currentStore())) { box.hidden = true; return; }
     var next = field('deposit_status').value;

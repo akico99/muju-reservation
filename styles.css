@@ -131,11 +131,20 @@ main { padding: 18px 20px; max-width: 1280px; margin: 0 auto; padding-bottom: 10
 .tag.store { color: #fff; background: var(--store); }
 .tag.new { background: #f2a93b; color: #3d2a00; }
 .tag.src { background: var(--accent-soft); color: var(--accent); }
-.dep { font-weight: 700; }
-.dep.unpaid { color: #c2372b; }
-.dep.partial { color: #9a5b00; }
-.dep.paid { color: var(--loyal-high); }
-.dep.cancel { color: var(--muted); text-decoration: line-through; }
+/* 입금상태: 색이 꽉 찬 배지 (목록 선택칸, 요약 건수, 등록 화면 공통) */
+.dep { display: inline-flex; align-items: center; font-weight: 700; border-radius: 999px; padding: 4px 14px; border: 0; background: #eceff3; color: var(--ink); white-space: nowrap; }
+select.dep { appearance: none; -webkit-appearance: none; padding: 6px 34px 6px 16px; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23fff' stroke-width='2'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 12px center; }
+select.dep option { background: #fff; color: var(--ink); font-weight: 500; }
+.dep.unpaid { background-color: #d9342b; color: #fff; }
+.dep.deposit { background-color: #ea7a12; color: #fff; }
+.dep.partial { background-color: #f6c343; color: #3a2a00; }
+.dep.paid { background-color: #1f8a46; color: #fff; }
+.dep.npay { background-color: #03b85a; color: #fff; }
+.dep.cancel { background-color: #9aa3ae; color: #fff; text-decoration: line-through; }
+select.dep.partial { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%233a2a00' stroke-width='2'/%3E%3C/svg%3E"); }
+label > select.dep { border-radius: 10px; font-size: 17px; }
 .empty { text-align: center; color: var(--muted); padding: 48px 0; font-size: 17px; }
 .print-title, .print-table { display: none; }
 
