@@ -549,7 +549,8 @@ async function renderDay() {
         '<div class="res-list">' + g.map(function (r) { return cardHtml(r, extras); }).join('') + '</div></section>';
     }).join('');
   bindCards(list, rows);
-  renderPrintTable(rows, extras);
+  // 취소 건은 인쇄하지 않는다 (요약 제목에 '취소 n건 제외'로만 표시)
+  renderPrintTable(rows.filter(function (r) { return !isCancelled(r); }), extras);
 }
 
 // 인쇄용: A4 세로에 한 줄 한 건. 하루만 볼 때는 날짜를 제목에만 두고, 장비·의류는 한 칸으로 합친다.
@@ -568,7 +569,7 @@ function renderPrintTable(rows, extras) {
       var memo = [r.memo, r.admin_memo].filter(Boolean).join(' / ');
       var when = (showDate ? Number(r.visit_date.slice(5, 7)) + '/' + Number(r.visit_date.slice(8, 10)) + ' ' : '') + (r.visit_time || '');
       return '<tr><td>' + esc(when) + '</td>' + (showStore ? '<td>' + esc(store(r.store_id).name) + '</td>' : '') +
-        '<td class="wrap">' + (isCancelled(r) ? '<s>' + esc(r.name) + '</s>' : esc(r.name)) + '</td><td>' + esc(formatPhone(r.phone)) + '</td><td class="wrap">' + esc(lift) + '</td>' +
+        '<td class="wrap">' + esc(r.name) + '</td><td>' + esc(formatPhone(r.phone)) + '</td><td class="wrap">' + esc(lift) + '</td>' +
         '<td>' + esc(rent) + '</td><td class="wrap">' + esc(lessonText(r)) + '</td><td>' + (depClass(r.deposit_status) === 'unpaid' ? '<b>' + esc(r.deposit_status) + '</b>' : esc(r.deposit_status)) + '</td>' +
         '<td class="num">' + (r.total_price ? won(r.total_price) : '') + '</td><td class="wrap">' + esc(memo) + '</td></tr>';
     }).join('') + '</tbody></table>';
