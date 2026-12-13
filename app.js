@@ -8,7 +8,6 @@ var STAFF_EMAIL_DOMAIN = 'staff.nolleowaski.com';
 var NOLLEOWA_STORE_ID = 4;
 var IDLE_LOGOUT_MS = 3 * 60 * 60 * 1000;   // 3시간 동안 사용이 없으면 로그아웃
 var LIFT_TYPES = [['3h', '3시간권'], ['4h', '4시간권'], ['6h', '6시간권']];
-var LESSON_CHOICES = ['', '오전스키', '오전보드', '오후스키', '오후보드', '야간스키', '야간보드'];
 var NOL_LESSON_SLOTS = [['am', '오전'], ['pm', '오후'], ['night', '야간']];
 var NOL_LESSON_SPORTS = [['ski', '스키'], ['board', '보드']];
 var DEFAULT_HOLIDAYS = [
@@ -145,15 +144,24 @@ function liftText(r) {
 function nolLessons(r) {
   return Array.isArray(r.lessons) ? r.lessons.filter(function (l) { return l && Number(l.people) > 0; }) : [];
 }
+var LESSON_SLOT_LABEL = { am: '오전', pm: '오후', night: '야간' };
+var LESSON_SPORT_LABEL = { ski: '스키', board: '보드' };
+function lessonKind(l) { return (LESSON_SLOT_LABEL[l.slot] || l.slot) + (LESSON_SPORT_LABEL[l.sport] || l.sport); }
+function lessonLabel(l, withLevel) { return lessonKind(l) + (withLevel && l.level ? ' Lv' + l.level : '') + ' ' + l.people + '명'; }
+// 강습: 팀 목록(lessons)이 있으면 그것을, 없으면 예전 사이트의 강습 글자(lesson)를 보여 준다
 function lessonText(r) {
-  if (isNolleowa(r.store_id)) {
-    return nolLessons(r).map(function (l) {
-      var slot = (NOL_LESSON_SLOTS.find(function (s) { return s[0] === l.slot; }) || [0, l.slot])[1];
-      var sport = (NOL_LESSON_SPORTS.find(function (s) { return s[0] === l.sport; }) || [0, l.sport])[1];
-      return slot + sport + ' Lv' + l.level + ' ' + l.people + '명';
-    }).join(', ');
-  }
+  var list = nolLessons(r);
+  if (list.length) return list.map(function (l) { return lessonLabel(l, isNolleowa(r.store_id)); }).join(', ');
   return r.lesson || '';
+}
+// '오전스키', '오후보드:2' 같은 글자를 강습 팀으로
+function lessonsFromText(text) {
+  var out = [];
+  String(text || '').split(',').forEach(function (part) {
+    var m = part.match(/(오전|오후|야간)\s*(스키|보드)(?:\s*[:x×]\s*(\d))?/);
+    if (m) out.push({ slot: { '오전': 'am', '오후': 'pm', '야간': 'night' }[m[1]], sport: m[2] === '스키' ? 'ski' : 'board', level: 1, people: Math.min(5, Number(m[3]) || 1) });
+  });
+  return out;
 }
 function rentalText(r) {
   var equip = (r.equip_normal || 0) + (r.equip_premium || 0);
@@ -554,7 +562,7 @@ function renderPrintTable(rows, extras) {
 
 
 function renderSummary(rows, extras) {
-  var byLabel = {}, total = 0, equip = 0, cloth = 0, lessons = 0, deposit = {};
+  var byLabel = {}, total = 0, equip = 0, cloth = 0, lessonKinds = {}, deposit = {};
   rows.forEach(function (r) {
     reservationLines(r, extras).forEach(function (l) {
       var s = byLabel[l.label] = byLabel[l.label] || { adult: 0, child: 0, amount: 0 };
@@ -563,7 +571,14 @@ function renderSummary(rows, extras) {
     total += r.total_price || 0;
     equip += (r.equip_normal || 0) + (r.equip_premium || 0);
     cloth += (r.cloth_normal || 0) + (r.cloth_premium || 0);
-    if (lessonText(r)) lessons += 1;
+    var teams = nolLessons(r);
+    if (!teams.length && r.lesson) teams = lessonsFromText(r.lesson).map(function (l) { l.people = 0; return l; });
+    if (!teams.length && r.lesson) teams = [{ kind: r.lesson, people: 0 }];
+    teams.forEach(function (l) {
+      var k = l.kind || lessonKind(l);
+      var s = lessonKinds[k] = lessonKinds[k] || { teams: 0, people: 0 };
+      s.teams += 1; s.people += Number(l.people) || 0;
+    });
     deposit[r.deposit_status] = (deposit[r.deposit_status] || 0) + 1;
   });
   var labels = Object.keys(byLabel).sort();
@@ -576,7 +591,8 @@ function renderSummary(rows, extras) {
   $('#day-summary').innerHTML = rows.length ? '<section class="summary"><h2>요약 · 예약 ' + rows.length + '건</h2>' +
     (labels.length ? '<table><thead><tr><th>권종</th><th>대인</th><th>소인</th><th>리프트 금액</th></tr></thead><tbody>' + body +
       '</tbody><tfoot><tr><td>합계</td><td class="num">' + sumAdult + '</td><td class="num">' + sumChild + '</td><td class="num">' + won(sumAmount) + '</td></tr></tfoot></table>' : '') +
-    '<div class="summary-extra"><span>장비 ' + equip + '명</span><span>의류 ' + cloth + '명</span><span>강습 ' + lessons + '건</span>' +
+    '<div class="summary-extra"><span>장비 ' + equip + '명</span><span>의류 ' + cloth + '명</span><span>강습 ' + (Object.keys(lessonKinds).length ? Object.keys(lessonKinds).sort().map(function (k) {
+      return '<b>' + esc(k) + '</b> ' + lessonKinds[k].teams + '팀' + (lessonKinds[k].people ? '·' + lessonKinds[k].people + '명' : ''); }).join(' / ') : '없음') + '</span>' +
       (total ? '<span>예약 합계 ' + won(total) + '원</span>' : '') +
       Object.keys(deposit).map(function (k) { return '<span class="dep ' + depClass(k) + '">' + esc(k) + ' ' + deposit[k] + '</span>'; }).join('') +
     '</div></section>' : '';
@@ -798,7 +814,9 @@ function prefillFromParams(p) {
   });
   row.equip_normal = Number(p.get('eq')) || 0;
   row.cloth_normal = Number(p.get('cl')) || 0;
-  if (p.get('lesson')) row.lesson = p.get('lesson');
+  // lessons=오전스키:2,오후보드:1 (팀별 인원) 또는 lesson=오전스키
+  var lessonParam = p.get('lessons') || p.get('lesson');
+  if (lessonParam) row.lessons = lessonsFromText(lessonParam);
   return row;
 }
 
@@ -814,13 +832,14 @@ function timeOptions(selected) {
   if (selected && list.indexOf(selected) < 0) list.push(selected);
   return list.map(function (t) { return '<option' + (t === (selected || '시간 미정') ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('');
 }
-function nolLessonRow(l) {
+// 강습 한 팀: 시간대 · 종목 · (놀러와만 레벨) · 인원
+function lessonRow(l) {
   l = l || { slot: 'am', sport: 'ski', level: 1, people: 1 };
   function opts(list, v) { return list.map(function (o) { return '<option value="' + o[0] + '"' + (String(o[0]) === String(v) ? ' selected' : '') + '>' + o[1] + '</option>'; }).join(''); }
-  return '<div class="lesson-row"><select data-l="slot">' + opts(NOL_LESSON_SLOTS, l.slot) + '</select>' +
-    '<select data-l="sport">' + opts(NOL_LESSON_SPORTS, l.sport) + '</select>' +
-    '<select data-l="level">' + opts([[1, '레벨1'], [2, '레벨2']], l.level) + '</select>' +
-    '<input data-l="people" type="number" min="1" max="5" value="' + (l.people || 1) + '" aria-label="인원">' +
+  return '<div class="lesson-row"><select data-l="slot" aria-label="시간대">' + opts(NOL_LESSON_SLOTS, l.slot) + '</select>' +
+    '<select data-l="sport" aria-label="종목">' + opts(NOL_LESSON_SPORTS, l.sport) + '</select>' +
+    '<select data-l="level" class="nol-only" aria-label="레벨">' + opts([[1, '레벨1'], [2, '레벨2']], l.level || 1) + '</select>' +
+    '<label class="lesson-people">인원<input data-l="people" type="number" min="1" max="5" inputmode="numeric" value="' + (l.people || 1) + '"></label>' +
     '<button type="button" class="btn small danger" data-remove-lesson>삭제</button></div>';
 }
 
@@ -869,7 +888,7 @@ async function openEditor(existing, prefill) {
         }).join(' / ') + '<br>인원을 바꾸면 지금 단가로 다시 계산합니다.</div>' : '') +
         '<table class="stepper-table"><thead><tr><th></th><th>대인</th><th>소인</th></tr></thead><tbody>' + liftRows + '</tbody></table>' +
       '</section>' +
-      '<section class="panel"><h3>렌탈 · 강습</h3>' +
+      '<section class="panel"><h3>렌탈</h3>' +
         '<div class="grid3"><label>장비 ' + stepper('equip_normal', r.equip_normal) + '</label><label>의류 ' + stepper('cloth_normal', r.cloth_normal) + '</label></div>' +
         '<div id="nol-extra" class="grid3">' +
           '<label>프리미엄 장비 ' + stepper('equip_premium', r.equip_premium) + '</label>' +
@@ -879,11 +898,14 @@ async function openEditor(existing, prefill) {
           '<label>바이저 헬멧 ' + stepper('visor_count', r.visor_count) + '</label>' +
           '<div class="checks"><label><input type="checkbox" name="helmet_own"' + (r.helmet_own ? ' checked' : '') + '> 헬멧 지참</label></div>' +
         '</div>' +
-        '<div id="lesson-simple"><label>강습<select name="lesson">' + LESSON_CHOICES.concat(r.lesson && LESSON_CHOICES.indexOf(r.lesson) < 0 ? [r.lesson] : []).map(function (l) {
-          return '<option value="' + esc(l) + '"' + (l === (r.lesson || '') ? ' selected' : '') + '>' + esc(l || '없음') + '</option>'; }).join('') + '</select></label></div>' +
-        '<div id="lesson-nol"><div class="muted">강습 (팀당 최대 5명)</div><div id="nol-lessons">' + nolLessons(r).map(nolLessonRow).join('') + '</div>' +
-          '<div class="checks"><button type="button" class="btn small" id="add-lesson">+ 강습 추가</button>' +
-          '<label><input type="checkbox" name="lesson_paid"' + (r.lesson_paid ? ' checked' : '') + '> 강습료 입금 완료</label></div></div>' +
+      '</section>' +
+      '<section class="panel"><h3>강습 <span class="muted">눌러서 팀 추가 · 팀당 최대 5명</span></h3>' +
+        '<div class="lesson-quick">' + NOL_LESSON_SLOTS.map(function (s) {
+          return NOL_LESSON_SPORTS.map(function (p) { return '<button type="button" class="btn" data-add-lesson="' + s[0] + '|' + p[0] + '">+ ' + s[1] + p[1] + '</button>'; }).join('');
+        }).join('') + '</div>' +
+        '<div id="lessons">' + (nolLessons(r).length ? nolLessons(r) : lessonsFromText(r.lesson)).map(lessonRow).join('') + '</div>' +
+        (r.lesson && !nolLessons(r).length && existing ? '<p class="muted">예전 사이트 기록: ' + esc(r.lesson) + '</p>' : '') +
+        '<div class="checks"><label><input type="checkbox" name="lesson_paid"' + (r.lesson_paid ? ' checked' : '') + '> 강습료 입금 완료</label></div>' +
       '</section>' +
       '<section class="panel" id="price-panel"><h3>금액</h3>' +
         '<div class="price-line"><span>리프트권 (<span id="price-day"></span>)</span><span class="num" id="price-base"></span></div>' +
@@ -917,8 +939,7 @@ async function openEditor(existing, prefill) {
     field('deposit_status').innerHTML = statuses.map(function (s) { return '<option' + (s === cur ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('');
     var nol = isNolleowa(sid);
     $('#nol-extra', sheet).hidden = !nol;
-    $('#lesson-nol', sheet).hidden = !nol;
-    $('#lesson-simple', sheet).hidden = nol;
+    sheet.classList.toggle('is-nol', nol);
     var notifyRow = $('#notify-row', sheet);
     if (notifyRow) notifyRow.hidden = !nol;
     syncNotice();
@@ -968,8 +989,18 @@ async function openEditor(existing, prefill) {
   field('deposit_status').addEventListener('change', syncNotice);
   field('phone').addEventListener('change', lookupCustomer);
   field('visit_date').addEventListener('change', function () { syncPrice(); lookupCustomer(); });
-  $('#add-lesson', sheet).addEventListener('click', function () { $('#nol-lessons', sheet).insertAdjacentHTML('beforeend', nolLessonRow()); });
-  $('#nol-lessons', sheet).addEventListener('click', function (e) { if (e.target.matches('[data-remove-lesson]')) e.target.closest('.lesson-row').remove(); });
+  var lessonsDirty = false;
+  $all('[data-add-lesson]', sheet).forEach(function (b) {
+    b.addEventListener('click', function () {
+      var k = b.dataset.addLesson.split('|');
+      $('#lessons', sheet).insertAdjacentHTML('beforeend', lessonRow({ slot: k[0], sport: k[1], level: 1, people: 1 }));
+      lessonsDirty = true;
+    });
+  });
+  $('#lessons', sheet).addEventListener('click', function (e) {
+    if (e.target.matches('[data-remove-lesson]')) { e.target.closest('.lesson-row').remove(); lessonsDirty = true; }
+  });
+  $('#lessons', sheet).addEventListener('change', function () { lessonsDirty = true; });
 
   async function lookupCustomer() {
     var box = $('#customer-info', sheet);
@@ -1036,14 +1067,18 @@ async function openEditor(existing, prefill) {
     if (isNolleowa(sid)) {
       ['equip_premium', 'cloth_premium', 'helmet_count', 'goggle_count', 'visor_count'].forEach(function (k) { row[k] = num(k); });
       row.helmet_own = field('helmet_own').checked;
-      row.lessons = $all('#nol-lessons .lesson-row', sheet).map(function (div) {
-        return { slot: $('[data-l=slot]', div).value, sport: $('[data-l=sport]', div).value,
-                 level: Number($('[data-l=level]', div).value), people: Math.min(5, Math.max(1, Number($('[data-l=people]', div).value) || 1)) };
-      });
-      row.lesson_paid = row.lessons.length > 0 && field('lesson_paid').checked;
-    } else {
-      row.lesson = field('lesson').value || null;
     }
+    // 강습: 새 예약이거나 강습을 손댔을 때만 저장 (예전 기록을 그대로 열고 저장하면 바꾸지 않음)
+    var lessons = $all('#lessons .lesson-row', sheet).map(function (div) {
+      return { slot: $('[data-l=slot]', div).value, sport: $('[data-l=sport]', div).value,
+               level: isNolleowa(sid) ? Number($('[data-l=level]', div).value) : 1,
+               people: Math.min(5, Math.max(1, Number($('[data-l=people]', div).value) || 1)) };
+    });
+    if (!existing || lessonsDirty) {
+      row.lessons = lessons;
+      row.lesson = isNolleowa(sid) ? null : (lessons.map(function (l) { return lessonLabel(l, false); }).join(', ') || null);
+    }
+    row.lesson_paid = field('lesson_paid').checked && (lessons.length > 0 || !!(existing && existing.lesson));
     var btn = $('button[type=submit]', sheet);
     btn.disabled = true;
     try {

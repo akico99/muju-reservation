@@ -17,7 +17,7 @@
 | date, time | YYYY-MM-DD, HH:MM |
 | l3a l3c l4a l4c l6a l6c | 3·4·6시간권 대인·소인 인원 |
 | eq, cl | 장비, 의류 인원 |
-| lesson | 강습 (예: 오전스키) |
+| lessons | 강습 팀별 인원 (예: 오전스키:2,야간보드:1). 예전 형식 lesson=오전스키도 받음 |
 | src | quote(견적), homepage, kakao |
 | url | 원문 게시글 주소 |
 

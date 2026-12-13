@@ -169,7 +169,15 @@ label > .stepper { align-self: flex-start; }
 .checks { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
 .checks label { flex-direction: row; align-items: center; color: var(--ink); font-size: 16px; gap: 8px; }
 .checks input[type=checkbox] { width: 20px; height: 20px; min-height: 0; }
-.lesson-row { display: grid; grid-template-columns: 1fr 1fr 1fr 90px auto; gap: 8px; align-items: center; }
+.lesson-quick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.lesson-quick .btn { font-weight: 600; background: #fdf0e1; border-color: #f2d3ad; color: #7a4100; }
+#lessons { display: grid; gap: 8px; }
+#lessons:empty { display: none; }
+.lesson-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: #f6f7f9; border-radius: 10px; padding: 8px; }
+.lesson-row select { flex: 1 1 90px; }
+.lesson-people { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); }
+.lesson-people input { width: 72px; text-align: center; }
+.sheet:not(.is-nol) .nol-only { display: none; }
 .history { font-size: 15px; display: grid; gap: 8px; }
 .history div { border-bottom: 1px solid var(--line); padding-bottom: 6px; }
 .data-table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: var(--radius); overflow: hidden; font-size: 16px; }
@@ -216,7 +224,7 @@ label > .stepper { align-self: flex-start; }
   .sheet-body { padding: 12px; }
   .stepper button { width: 38px; }
   .stepper input { width: 40px; }
-  .lesson-row { grid-template-columns: 1fr 1fr; }
+  .lesson-quick .btn { padding: 10px 4px; }
   .data-table .hide-m { display: none; }
   .data-table th, .data-table td { padding: 10px 6px; white-space: nowrap; }
 }
