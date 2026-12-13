@@ -1,0 +1,1146 @@
+// 무주 스키샵 통합 예약사이트 (국가대표·스카이·초이스·놀러와)
+// 데이터는 놀러와 Supabase 프로젝트에 있고, 직원 계정의 매장 권한은 DB(staff_can)가 막는다.
+'use strict';
+
+var SUPABASE_URL = 'https://ffreclgubmxdznubedam.supabase.co';
+var SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZmcmVjbGd1Ym14ZHpudWJlZGFtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg3NDI2OTIsImV4cCI6MjA5NDMxODY5Mn0.PLb2oy5u5qd7lqFOlbr4UJDIk2okxy3OJZkE1sW6FLY';
+var STAFF_EMAIL_DOMAIN = 'staff.nolleowaski.com';
+var NOLLEOWA_STORE_ID = 4;
+var IDLE_LOGOUT_MS = 3 * 60 * 60 * 1000;   // 3시간 동안 사용이 없으면 로그아웃
+var LIFT_TYPES = [['3h', '3시간권'], ['4h', '4시간권'], ['6h', '6시간권']];
+var LESSON_CHOICES = ['', '오전스키', '오전보드', '오후스키', '오후보드', '야간스키', '야간보드'];
+var NOL_LESSON_SLOTS = [['am', '오전'], ['pm', '오후'], ['night', '야간']];
+var NOL_LESSON_SPORTS = [['ski', '스키'], ['board', '보드']];
+var DEFAULT_HOLIDAYS = [
+  ['2026-12-25', '기독탄신일'], ['2027-01-01', '1월 1일'], ['2027-02-06', '설날 연휴'], ['2027-02-07', '설날'],
+  ['2027-02-08', '설날 연휴'], ['2027-02-09', '대체공휴일(설날)'], ['2027-03-01', '3·1절'], ['2027-12-25', '기독탄신일'],
+  ['2027-12-27', '대체공휴일(기독탄신일)']
+];
+var SOURCE_LABEL = { homepage: '홈페이지', quote: '견적', legacy: '이관', kakao: '카톡 알림' };
+
+var db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+
+var state = {
+  me: null,
+  stores: [],
+  storeById: {},
+  allowedIds: [],
+  storeFilter: 'all',
+  view: 'day',
+  date: todayKST(),
+  prices: {},
+  holidays: {},
+  searchText: '',
+  realtime: null
+};
+
+// ---------- 공통 ----------
+function $(sel, root) { return (root || document).querySelector(sel); }
+function $all(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+function esc(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+function won(n) { return (Number(n) || 0).toLocaleString('ko-KR'); }
+function digits(v) { return String(v || '').replace(/\D/g, ''); }
+function formatPhone(v) {
+  var d = digits(v);
+  if (d.length === 11) return d.slice(0, 3) + '-' + d.slice(3, 7) + '-' + d.slice(7);
+  if (d.length === 10) return d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6);
+  return v || '';
+}
+function todayKST() {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format(new Date());
+}
+function addDays(date, n) {
+  var d = new Date(date + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+function dayInfo(date) {
+  if (!date) return { weekend: false, label: '' };
+  var dow = new Date(date + 'T00:00:00Z').getUTCDay();
+  var names = ['일', '월', '화', '수', '목', '금', '토'];
+  var holiday = state.holidays[date];
+  var weekend = dow === 0 || dow === 6 || !!holiday;
+  return { weekend: weekend, dow: names[dow], holiday: holiday, label: holiday ? '공휴일 · ' + holiday : (weekend ? '주말' : '주중') };
+}
+function timeAgo(iso) {
+  var min = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (min < 1) return '방금';
+  if (min < 60) return min + '분 전';
+  if (min < 60 * 24) return Math.floor(min / 60) + '시간 전';
+  return Math.floor(min / 1440) + '일 전';
+}
+function toast(msg) {
+  var t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(function () { t.classList.remove('show'); }, 3200);
+}
+function fail(err) {
+  console.error(err);
+  toast('오류: ' + (err && err.message ? err.message : err));
+}
+function store(id) { return state.storeById[id] || { name: '?', color: '#999', deposit_statuses: [] }; }
+function storeTag(id) {
+  var s = store(id);
+  return '<span class="tag store" style="--store:' + esc(s.color) + '">' + esc(s.name) + '</span>';
+}
+function isNolleowa(storeId) { return Number(storeId) === NOLLEOWA_STORE_ID; }
+function depClass(status) {
+  if (status === '취소') return 'cancel';
+  if (status === '입금' || status === 'Npay' || status === '예약 완료') return 'paid';
+  if (status === '5만입금' || status === '부분입금' || status === '예약 완료(미입금)') return 'partial';
+  return 'unpaid';
+}
+// 충성도: 그 매장 방문 횟수 1회 하(회색), 2회 중(파랑), 3회 이상 상(초록)
+function loyaltyClass(visits) {
+  if (visits >= 3) return 'high';
+  if (visits === 2) return 'mid';
+  if (visits === 1) return 'low';
+  return 'none';
+}
+function loyaltyLabel(visits) {
+  if (visits >= 3) return '상 · ' + visits + '회';
+  if (visits === 2) return '중 · 2회';
+  if (visits === 1) return '하 · 1회';
+  return '처음';
+}
+function storeIdsForQuery() {
+  return state.storeFilter === 'all' ? state.allowedIds : [Number(state.storeFilter)];
+}
+function chunk(list, size) {
+  var out = [];
+  for (var i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
+
+// ---------- 리프트권 금액 ----------
+function liftUnitPrices(storeId, date) {
+  var day = dayInfo(date).weekend ? 'weekend' : 'weekday';
+  var out = { day: day };
+  LIFT_TYPES.forEach(function (t) {
+    var p = state.prices[storeId + '|' + t[0] + '|' + day] || { adult_price: 0, child_price: 0 };
+    out[t[0]] = { adult: p.adult_price, child: p.child_price };
+  });
+  return out;
+}
+function liftTotal(row, unit) {
+  return LIFT_TYPES.reduce(function (sum, t) {
+    return sum + (row['lift_' + t[0] + '_adult'] || 0) * unit[t[0]].adult + (row['lift_' + t[0] + '_child'] || 0) * unit[t[0]].child;
+  }, 0);
+}
+function liftText(r) {
+  var parts = [];
+  LIFT_TYPES.forEach(function (t) {
+    var a = r['lift_' + t[0] + '_adult'] || 0, c = r['lift_' + t[0] + '_child'] || 0;
+    if (a || c) parts.push(t[1] + ' ' + (a ? '대' + a : '') + (a && c ? ' ' : '') + (c ? '소' + c : ''));
+  });
+  return parts.join(', ');
+}
+function nolLessons(r) {
+  return Array.isArray(r.lessons) ? r.lessons.filter(function (l) { return l && Number(l.people) > 0; }) : [];
+}
+function lessonText(r) {
+  if (isNolleowa(r.store_id)) {
+    return nolLessons(r).map(function (l) {
+      var slot = (NOL_LESSON_SLOTS.find(function (s) { return s[0] === l.slot; }) || [0, l.slot])[1];
+      var sport = (NOL_LESSON_SPORTS.find(function (s) { return s[0] === l.sport; }) || [0, l.sport])[1];
+      return slot + sport + ' Lv' + l.level + ' ' + l.people + '명';
+    }).join(', ');
+  }
+  return r.lesson || '';
+}
+function rentalText(r) {
+  var equip = (r.equip_normal || 0) + (r.equip_premium || 0);
+  var cloth = (r.cloth_normal || 0) + (r.cloth_premium || 0);
+  var opt = (r.helmet_count || 0) + (r.goggle_count || 0) + (r.visor_count || 0);
+  return [equip ? '장비 ' + equip : '', cloth ? '의류 ' + cloth : '', opt ? '헬멧·고글 ' + opt : ''].filter(Boolean).join(' · ');
+}
+
+// ---------- 로그인 ----------
+function loginEmail(id) {
+  var v = id.trim();
+  return v.indexOf('@') >= 0 ? v : v.toLowerCase() + '@' + STAFF_EMAIL_DOMAIN;
+}
+$('#login-form').addEventListener('submit', async function (e) {
+  e.preventDefault();
+  $('#login-error').textContent = '';
+  var res = await db.auth.signInWithPassword({ email: loginEmail($('#login-id').value), password: $('#login-pw').value });
+  if (res.error) {
+    $('#login-error').textContent = '아이디 또는 비밀번호가 맞지 않습니다.';
+    return;
+  }
+  $('#login-pw').value = '';
+  await startApp();
+});
+
+async function logout() {
+  if (state.realtime) db.removeChannel(state.realtime);
+  state.realtime = null;
+  await db.auth.signOut();
+  location.hash = '';
+  showLogin();
+}
+function showLogin() {
+  $('#app').hidden = true;
+  $('#login-view').hidden = false;
+}
+
+function touchActivity() { localStorage.setItem('lastActivity', String(Date.now())); }
+['click', 'keydown', 'touchstart'].forEach(function (ev) { document.addEventListener(ev, touchActivity, { passive: true }); });
+setInterval(function () {
+  var last = Number(localStorage.getItem('lastActivity') || Date.now());
+  if (state.me && Date.now() - last > IDLE_LOGOUT_MS) { logout(); toast('오래 사용하지 않아 로그아웃했습니다.'); }
+}, 60000);
+
+async function startApp() {
+  touchActivity();
+  var meRes = await db.from('staff').select('*').eq('user_id', (await db.auth.getUser()).data.user.id).maybeSingle();
+  if (meRes.error || !meRes.data || !meRes.data.active) {
+    await db.auth.signOut();
+    showLogin();
+    $('#login-error').textContent = '직원 계정이 아니거나 사용이 중지된 계정입니다.';
+    return;
+  }
+  state.me = meRes.data;
+  var results = await Promise.all([
+    db.from('stores').select('*').order('sort_order'),
+    db.from('ticket_prices').select('*'),
+    db.from('site_content').select('value').eq('key', 'holidays').maybeSingle()
+  ]);
+  state.stores = results[0].data || [];
+  state.storeById = {};
+  state.stores.forEach(function (s) { state.storeById[s.id] = s; });
+  state.allowedIds = state.stores.filter(function (s) {
+    return state.me.all_stores || state.me.store_ids.indexOf(s.id) >= 0;
+  }).map(function (s) { return s.id; });
+  state.prices = {};
+  (results[1].data || []).forEach(function (p) { state.prices[p.store_id + '|' + p.lift_type + '|' + p.day_type] = p; });
+  var holidayList = DEFAULT_HOLIDAYS.map(function (h) { return { date: h[0], name: h[1] }; });
+  try {
+    var saved = results[2].data && results[2].data.value ? JSON.parse(results[2].data.value) : null;
+    if (Array.isArray(saved)) holidayList = saved;
+  } catch (err) { console.warn(err); }
+  state.holidays = {};
+  holidayList.forEach(function (h) { state.holidays[h.date] = h.name; });
+
+  var savedFilter = localStorage.getItem('storeFilter');
+  state.storeFilter = savedFilter && (savedFilter === 'all' || state.allowedIds.indexOf(Number(savedFilter)) >= 0) ? savedFilter : 'all';
+  if (state.allowedIds.length === 1) state.storeFilter = String(state.allowedIds[0]);
+
+  $('#login-view').hidden = true;
+  $('#app').hidden = false;
+  renderStoreTabs();
+  startRealtime();
+  refreshNewCount();
+  setView('day');
+  openPrefillFromHash();
+}
+
+// 견적 사이트·카톡 알림 링크(#new?...)로 들어오면 값을 채운 새 예약 화면을 연다
+function openPrefillFromHash() {
+  if (location.hash.indexOf('#new') !== 0) return;
+  var params = new URLSearchParams(location.hash.slice(location.hash.indexOf('?') + 1));
+  history.replaceState(null, '', location.pathname);
+  openEditor(null, prefillFromParams(params));
+}
+window.addEventListener('hashchange', function () { if (state.me) openPrefillFromHash(); });
+
+function renderStoreTabs() {
+  var box = $('#store-tabs');
+  var tabs = [];
+  if (state.allowedIds.length > 1) tabs.push({ id: 'all', name: '전체', color: '#ffffff' });
+  state.stores.forEach(function (s) { if (state.allowedIds.indexOf(s.id) >= 0) tabs.push(s); });
+  box.innerHTML = tabs.map(function (t) {
+    var selected = String(state.storeFilter) === String(t.id);
+    return '<button type="button" role="tab" aria-selected="' + selected + '" data-store="' + t.id + '">' +
+      (t.id === 'all' ? '' : '<span class="dot" style="background:' + esc(t.color) + '"></span>') + esc(t.name) + '</button>';
+  }).join('');
+  $all('button', box).forEach(function (b) {
+    b.addEventListener('click', function () {
+      state.storeFilter = b.dataset.store;
+      localStorage.setItem('storeFilter', state.storeFilter);
+      renderStoreTabs();
+      refreshNewCount();
+      render();
+    });
+  });
+}
+
+function setView(view) {
+  state.view = view;
+  $all('[data-view]').forEach(function (b) { b.classList.toggle('active', b.dataset.view === view); });
+  render();
+}
+$all('[data-view]').forEach(function (b) { b.addEventListener('click', function () { setView(b.dataset.view); }); });
+$('#add-btn').addEventListener('click', function () { openEditor(null, null); });
+$('#add-btn-m').addEventListener('click', function () { openEditor(null, null); });
+
+function render() {
+  var views = { day: renderDay, new: renderNew, search: renderSearch, trash: renderTrash, settings: renderSettings };
+  return (views[state.view] || renderDay)().catch(fail);
+}
+
+// ---------- 실시간 ----------
+function startRealtime() {
+  if (state.realtime) return;
+  state.realtime = db.channel('reservations-live')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'reservations' }, function (payload) {
+      var row = payload.new || {};
+      if (payload.eventType === 'INSERT' && !row.checked_at && row.created_by !== (state.me && state.me.name)) {
+        toast('새 접수: ' + store(row.store_id).name + ' ' + (row.name || '') + ' (' + (row.visit_date || '') + ')');
+      }
+      clearTimeout(startRealtime.timer);
+      startRealtime.timer = setTimeout(function () {
+        refreshNewCount();
+        if (!$('#sheet').open && state.view !== 'settings') render();
+      }, 800);
+    })
+    .subscribe();
+}
+
+async function refreshNewCount() {
+  var res = await db.from('reservations').select('id', { count: 'exact', head: true })
+    .is('checked_at', null).is('deleted_at', null).in('store_id', storeIdsForQuery());
+  var n = res.count || 0;
+  ['#new-count', '#new-count-m'].forEach(function (sel) {
+    $(sel).hidden = !n;
+    $(sel).textContent = n;
+  });
+}
+
+// ---------- 예약 목록 공통 ----------
+async function loadExtras(rows) {
+  var legacyIds = rows.filter(function (r) { return r.source === 'legacy'; }).map(function (r) { return r.id; });
+  var phones = Array.from(new Set(rows.map(function (r) { return r.phone_norm; }).filter(Boolean)));
+  var items = {}, visits = {};
+  var jobs = [];
+  chunk(legacyIds, 150).forEach(function (ids) {
+    jobs.push(db.from('reservation_items').select('*').in('reservation_id', ids).then(function (res) {
+      (res.data || []).forEach(function (it) { (items[it.reservation_id] = items[it.reservation_id] || []).push(it); });
+    }));
+  });
+  chunk(phones, 150).forEach(function (list) {
+    jobs.push(db.from('customer_visits').select('store_id,phone_norm,visits').in('phone_norm', list).then(function (res) {
+      (res.data || []).forEach(function (v) { visits[v.store_id + '|' + v.phone_norm] = v.visits; });
+    }));
+  });
+  await Promise.all(jobs);
+  return { items: items, visits: visits };
+}
+
+function reservationLines(r, extras) {
+  var legacy = extras.items[r.id];
+  if (legacy && legacy.length) {
+    return legacy.map(function (it) {
+      return { label: it.ticket_type || '권종 없음', adult: it.adult_count || 0, child: it.child_count || 0,
+               amount: (it.adult_count || 0) * (it.adult_price || 0) + (it.child_count || 0) * (it.child_price || 0) };
+    });
+  }
+  var unit = r.lift_prices && r.lift_prices['3h'] ? r.lift_prices : liftUnitPrices(r.store_id, r.visit_date);
+  var dayLabel = (r.lift_prices && r.lift_prices.day ? r.lift_prices.day === 'weekend' : dayInfo(r.visit_date).weekend) ? '(주말)' : '(주중)';
+  var lines = [];
+  LIFT_TYPES.forEach(function (t) {
+    var a = r['lift_' + t[0] + '_adult'] || 0, c = r['lift_' + t[0] + '_child'] || 0;
+    if (a || c) lines.push({ label: t[1] + dayLabel, adult: a, child: c, amount: a * unit[t[0]].adult + c * unit[t[0]].child });
+  });
+  return lines;
+}
+
+function cardHtml(r, extras, opts) {
+  opts = opts || {};
+  var visits = extras.visits[r.store_id + '|' + r.phone_norm] || 0;
+  var lines = reservationLines(r, extras);
+  var liftSummary = lines.map(function (l) { return l.label + ' ' + (l.adult ? '대' + l.adult : '') + (l.adult && l.child ? ' ' : '') + (l.child ? '소' + l.child : ''); }).join(', ');
+  var meta = [liftSummary, rentalText(r), lessonText(r) ? '강습 ' + lessonText(r) : ''].filter(Boolean).join(' · ');
+  var statuses = store(r.store_id).deposit_statuses;
+  var options = statuses.map(function (s) { return '<option' + (s === r.deposit_status ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('');
+  var memo = [r.memo ? '요청: ' + r.memo : '', r.admin_memo ? '메모: ' + r.admin_memo : ''].filter(Boolean).join('\n');
+  var price = r.total_price != null ? won(r.total_price) + '원' : '';
+  return '<article class="res' + (r.checked_at ? '' : ' unchecked') + '" style="--store:' + esc(store(r.store_id).color) + '" data-id="' + esc(r.id) + '">' +
+    '<div class="res-top">' +
+      '<span class="loyal ' + loyaltyClass(visits) + '" title="' + esc(loyaltyLabel(visits)) + '"></span>' +
+      '<span class="res-name">' + esc(r.name) + '</span>' +
+      (state.storeFilter === 'all' || opts.showStore ? storeTag(r.store_id) : '') +
+      (r.checked_at ? '' : '<span class="tag new">새 접수</span>') +
+      (SOURCE_LABEL[r.source] && r.source !== 'legacy' ? '<span class="tag src">' + SOURCE_LABEL[r.source] + '</span>' : '') +
+      (isNolleowa(r.store_id) && r.reservation_no ? '<span class="tag">#' + String(r.reservation_no).padStart(4, '0') + '</span>' : '') +
+      (opts.showDate ? '<span class="muted">' + esc(r.visit_date) + ' ' + esc(r.visit_time) + '</span>' : '') +
+      (opts.showCreated ? '<span class="muted">' + esc(timeAgo(r.created_at)) + '</span>' : '') +
+    '</div>' +
+    (meta ? '<div class="res-meta">' + esc(meta) + '</div>' : '') +
+    (memo ? '<div class="res-memo">' + esc(memo) + '</div>' : '') +
+    '<div class="res-actions">' +
+      (opts.trash ? '' : '<select class="dep ' + depClass(r.deposit_status) + '" data-action="deposit" aria-label="입금상태">' + options + '</select>') +
+      (r.phone ? '<a class="btn small" href="tel:' + esc(digits(r.phone)) + '">전화</a><a class="btn small" href="sms:' + esc(digits(r.phone)) + '">문자</a>' : '') +
+      (opts.trash ? '<button class="btn small" data-action="restore">복원</button><button class="btn small danger" data-action="purge">완전 삭제</button>' : '') +
+      (!opts.trash && !r.checked_at ? '<button class="btn small" data-action="check">확인</button>' : '') +
+      (price ? '<span class="res-price num">' + price + '</span>' : '') +
+    '</div>' +
+  '</article>';
+}
+
+function bindCards(container, rows) {
+  var byId = {};
+  rows.forEach(function (r) { byId[r.id] = r; });
+  $all('.res', container).forEach(function (card) {
+    var r = byId[card.dataset.id];
+    card.addEventListener('click', function (e) {
+      if (e.target.closest('select, a, button')) return;
+      openEditor(r, null);
+    });
+    var sel = $('select[data-action=deposit]', card);
+    if (sel) sel.addEventListener('change', async function () {
+      var next = sel.value;
+      if (isNolleowa(r.store_id) && !(await confirmNolleowaNotice(r.deposit_status, next))) { sel.value = r.deposit_status; return; }
+      var res = await db.from('reservations').update({ deposit_status: next }).eq('id', r.id);
+      if (res.error) { sel.value = r.deposit_status; return fail(res.error); }
+      r.deposit_status = next;
+      sel.className = 'dep ' + depClass(next);
+      toast(r.name + ' · ' + next);
+    });
+    $all('button[data-action]', card).forEach(function (b) {
+      b.addEventListener('click', async function () {
+        var action = b.dataset.action, res;
+        if (action === 'check') res = await db.from('reservations').update({ checked_at: new Date().toISOString(), checked_by: state.me.name }).eq('id', r.id);
+        if (action === 'restore') res = await db.from('reservations').update({ deleted_at: null }).eq('id', r.id);
+        if (action === 'purge') {
+          if (!confirm(r.name + ' 예약을 완전히 삭제할까요? 되돌릴 수 없습니다.')) return;
+          res = await db.from('reservations').delete().eq('id', r.id);
+        }
+        if (res && res.error) return fail(res.error);
+        refreshNewCount();
+        render();
+      });
+    });
+  });
+}
+
+// 놀러와 예약은 입금상태를 바꾸면 고객에게 알림톡이 자동으로 나간다
+async function confirmNolleowaNotice(before, after) {
+  if (before === after) return true;
+  if (after === '예약 완료') return confirm('저장하면 고객에게 예약 확정 안내(알림톡)가 나갑니다. 바꿀까요?');
+  if (after === '취소') return confirm('저장하면 고객에게 취소 안내(알림톡)가 나갑니다. 바꿀까요?');
+  return true;
+}
+
+// ---------- 날짜별 ----------
+async function renderDay() {
+  var main = $('#main');
+  var info = dayInfo(state.date);
+  main.innerHTML =
+    '<div class="toolbar">' +
+      '<div class="date-nav">' +
+        '<button class="btn" data-shift="-1" aria-label="전날">◀</button>' +
+        '<input type="date" id="day-input" value="' + state.date + '">' +
+        '<button class="btn" data-shift="1" aria-label="다음날">▶</button>' +
+        '<button class="btn" data-today>오늘</button>' +
+      '</div>' +
+      '<span class="day-label' + (info.weekend ? ' weekend' : '') + '">' + info.dow + '요일 · ' + esc(info.label) + '</span>' +
+      '<span class="spacer"></span>' +
+      '<div class="legend"><span><i class="loyal high"></i>상 3회+</span><span><i class="loyal mid"></i>중 2회</span><span><i class="loyal low"></i>하 1회</span></div>' +
+      '<button class="btn" id="print-btn">인쇄</button>' +
+    '</div>' +
+    '<h1 class="print-title">' + esc(state.date) + ' (' + info.dow + ') ' + esc(state.storeFilter === 'all' ? '전체 매장' : store(state.storeFilter).name) + ' 예약</h1>' +
+    '<div id="day-summary"></div><div id="day-list"><p class="empty">불러오는 중...</p></div>';
+  $all('[data-shift]', main).forEach(function (b) {
+    b.addEventListener('click', function () { state.date = addDays(state.date, Number(b.dataset.shift)); render(); });
+  });
+  $('[data-today]', main).addEventListener('click', function () { state.date = todayKST(); render(); });
+  $('#day-input').addEventListener('change', function (e) { if (e.target.value) { state.date = e.target.value; render(); } });
+  $('#print-btn').addEventListener('click', function () { window.print(); });
+
+  var res = await db.from('reservations').select('*').eq('visit_date', state.date).is('deleted_at', null)
+    .in('store_id', storeIdsForQuery()).order('visit_time').order('created_at');
+  if (res.error) throw res.error;
+  var rows = res.data;
+  var extras = await loadExtras(rows);
+  renderSummary(rows, extras);
+  var list = $('#day-list');
+  if (!rows.length) { list.innerHTML = '<p class="empty">이 날짜 예약이 없습니다.</p>'; return; }
+  var groups = {};
+  rows.forEach(function (r) { (groups[r.visit_time || '시간 미정'] = groups[r.visit_time || '시간 미정'] || []).push(r); });
+  list.innerHTML = Object.keys(groups).sort().map(function (time) {
+    var g = groups[time];
+    var people = g.reduce(function (s, r) { return s + LIFT_TYPES.reduce(function (n, t) { return n + (r['lift_' + t[0] + '_adult'] || 0) + (r['lift_' + t[0] + '_child'] || 0); }, 0); }, 0);
+    return '<section class="time-group"><h3>' + esc(time) + ' · ' + g.length + '건' + (people ? ' · 리프트 ' + people + '명' : '') + '</h3>' +
+      '<div class="res-list">' + g.map(function (r) { return cardHtml(r, extras); }).join('') + '</div></section>';
+  }).join('');
+  bindCards(list, rows);
+}
+
+function renderSummary(rows, extras) {
+  var byLabel = {}, total = 0, equip = 0, cloth = 0, lessons = 0, deposit = {};
+  rows.forEach(function (r) {
+    reservationLines(r, extras).forEach(function (l) {
+      var s = byLabel[l.label] = byLabel[l.label] || { adult: 0, child: 0, amount: 0 };
+      s.adult += l.adult; s.child += l.child; s.amount += l.amount;
+    });
+    total += r.total_price || 0;
+    equip += (r.equip_normal || 0) + (r.equip_premium || 0);
+    cloth += (r.cloth_normal || 0) + (r.cloth_premium || 0);
+    if (lessonText(r)) lessons += 1;
+    deposit[r.deposit_status] = (deposit[r.deposit_status] || 0) + 1;
+  });
+  var labels = Object.keys(byLabel).sort();
+  var sumAdult = 0, sumChild = 0, sumAmount = 0;
+  var body = labels.map(function (k) {
+    var s = byLabel[k];
+    sumAdult += s.adult; sumChild += s.child; sumAmount += s.amount;
+    return '<tr><td>' + esc(k) + '</td><td class="num">' + s.adult + '</td><td class="num">' + s.child + '</td><td class="num">' + won(s.amount) + '</td></tr>';
+  }).join('');
+  $('#day-summary').innerHTML = rows.length ? '<section class="summary"><h2>요약 · 예약 ' + rows.length + '건</h2>' +
+    (labels.length ? '<table><thead><tr><th>권종</th><th>대인</th><th>소인</th><th>리프트 금액</th></tr></thead><tbody>' + body +
+      '</tbody><tfoot><tr><td>합계</td><td class="num">' + sumAdult + '</td><td class="num">' + sumChild + '</td><td class="num">' + won(sumAmount) + '</td></tr></tfoot></table>' : '') +
+    '<div class="summary-extra"><span>장비 ' + equip + '명</span><span>의류 ' + cloth + '명</span><span>강습 ' + lessons + '건</span>' +
+      (total ? '<span>예약 합계 ' + won(total) + '원</span>' : '') +
+      Object.keys(deposit).map(function (k) { return '<span class="dep ' + depClass(k) + '">' + esc(k) + ' ' + deposit[k] + '</span>'; }).join('') +
+    '</div></section>' : '';
+}
+
+// ---------- 새 접수 ----------
+async function renderNew() {
+  var main = $('#main');
+  main.innerHTML = '<div class="toolbar"><strong>새 접수</strong><span class="muted">확인하지 않은 예약</span><span class="spacer"></span>' +
+    '<button class="btn" id="check-all">모두 확인</button></div><div id="new-list"><p class="empty">불러오는 중...</p></div>';
+  var res = await db.from('reservations').select('*').is('checked_at', null).is('deleted_at', null)
+    .in('store_id', storeIdsForQuery()).order('created_at', { ascending: false }).limit(200);
+  if (res.error) throw res.error;
+  var rows = res.data;
+  var extras = await loadExtras(rows);
+  var list = $('#new-list');
+  list.innerHTML = rows.length ? '<div class="res-list">' + rows.map(function (r) { return cardHtml(r, extras, { showDate: true, showCreated: true }); }).join('') + '</div>'
+    : '<p class="empty">확인할 새 접수가 없습니다.</p>';
+  bindCards(list, rows);
+  $('#check-all').addEventListener('click', async function () {
+    if (!rows.length) return;
+    var upd = await db.from('reservations').update({ checked_at: new Date().toISOString(), checked_by: state.me.name })
+      .in('id', rows.map(function (r) { return r.id; }));
+    if (upd.error) return fail(upd.error);
+    refreshNewCount();
+    render();
+  });
+}
+
+// ---------- 휴지통 ----------
+async function renderTrash() {
+  var main = $('#main');
+  main.innerHTML = '<div class="toolbar"><strong>휴지통</strong><span class="muted">놀러와 예약은 30일 뒤 자동으로 완전 삭제됩니다.</span></div><div id="trash-list"><p class="empty">불러오는 중...</p></div>';
+  var res = await db.from('reservations').select('*').not('deleted_at', 'is', null)
+    .in('store_id', storeIdsForQuery()).order('deleted_at', { ascending: false }).limit(200);
+  if (res.error) throw res.error;
+  var extras = await loadExtras(res.data);
+  var list = $('#trash-list');
+  list.innerHTML = res.data.length ? '<div class="res-list">' + res.data.map(function (r) { return cardHtml(r, extras, { showDate: true, trash: true }); }).join('') + '</div>'
+    : '<p class="empty">휴지통이 비어 있습니다.</p>';
+  bindCards(list, res.data);
+}
+
+// ---------- 고객 검색 ----------
+async function renderSearch() {
+  var main = $('#main');
+  main.innerHTML = '<form class="toolbar" id="search-form"><input id="search-input" type="search" placeholder="이름 또는 전화번호" value="' + esc(state.searchText) + '" style="flex:1;min-width:200px">' +
+    '<button class="btn primary">검색</button></form><div id="search-result"></div>';
+  $('#search-form').addEventListener('submit', function (e) { e.preventDefault(); state.searchText = $('#search-input').value.trim(); runSearch(); });
+  if (state.searchText) runSearch();
+  else $('#search-input').focus();
+}
+
+async function runSearch() {
+  var q = state.searchText;
+  var box = $('#search-result');
+  if (!q) { box.innerHTML = ''; return; }
+  box.innerHTML = '<p class="empty">검색 중...</p>';
+  var query = db.from('reservations').select('id,store_id,name,phone,phone_norm,visit_date,deleted_at').is('deleted_at', null)
+    .in('store_id', storeIdsForQuery()).order('visit_date', { ascending: false }).limit(500);
+  var d = digits(q);
+  query = d.length >= 3 && d.length === q.replace(/[\s-]/g, '').length ? query.like('phone_norm', '%' + d + '%') : query.ilike('name', '%' + q + '%');
+  var res = await query;
+  if (res.error) throw res.error;
+  var customers = {};
+  res.data.forEach(function (r) {
+    var key = r.store_id + '|' + (r.phone_norm || r.name);
+    var c = customers[key] = customers[key] || { store_id: r.store_id, name: r.name, phone: r.phone, phone_norm: r.phone_norm, count: 0, last: r.visit_date };
+    c.count += 1;
+  });
+  var list = Object.keys(customers).map(function (k) { return customers[k]; });
+  if (!list.length) { box.innerHTML = '<p class="empty">찾는 고객이 없습니다.</p>'; return; }
+  box.innerHTML = '<table class="data-table"><thead><tr><th></th><th>이름</th><th>전화</th><th>매장</th><th>예약</th><th class="hide-m">최근 방문일</th></tr></thead><tbody>' +
+    list.map(function (c, i) {
+      return '<tr class="cust-row" data-i="' + i + '"><td><span class="loyal ' + loyaltyClass(c.count) + '"></span></td><td>' + esc(c.name) + '</td><td>' + esc(formatPhone(c.phone)) + '</td><td>' +
+        storeTag(c.store_id) + '</td><td class="num">' + c.count + '회</td><td class="hide-m">' + esc(c.last) + '</td></tr>';
+    }).join('') + '</tbody></table>' + (res.data.length >= 500 ? '<p class="muted">결과가 많아 최근 500건만 보여 줍니다. 더 자세히 검색해 주세요.</p>' : '');
+  $all('.cust-row', box).forEach(function (tr) {
+    tr.addEventListener('click', function () { openCustomer(list[Number(tr.dataset.i)]); });
+  });
+}
+
+// ---------- 시트 공통 ----------
+function openSheet(html) {
+  var sheet = $('#sheet');
+  sheet.innerHTML = html;
+  if (!sheet.open) sheet.showModal();
+  sheet.scrollTop = 0;
+  $all('[data-close]', sheet).forEach(function (b) { b.addEventListener('click', function () { sheet.close(); }); });
+  return sheet;
+}
+$('#sheet').addEventListener('close', function () { if (state.view !== 'settings') render(); });
+
+// ---------- 고객 상세 ----------
+async function openCustomer(c) {
+  var phone = c.phone_norm;
+  var resQuery = db.from('reservations').select('*').in('store_id', state.allowedIds).is('deleted_at', null).order('visit_date', { ascending: false }).limit(300);
+  resQuery = phone ? resQuery.eq('phone_norm', phone) : resQuery.eq('name', c.name);
+  var results = await Promise.all([
+    resQuery,
+    phone ? db.rpc('phone_store_visits', { p_phone: phone }) : Promise.resolve({ data: [] }),
+    phone ? db.from('customers').select('*').eq('phone_norm', phone).in('store_id', state.allowedIds) : Promise.resolve({ data: [] })
+  ]);
+  if (results[0].error) return fail(results[0].error);
+  var rows = results[0].data;
+  var counts = results[1].data || [];
+  var custRows = results[2].data || [];
+  var extras = await loadExtras(rows);
+  var countText = state.stores.map(function (s) {
+    var hit = counts.find(function (x) { return x.store_id === s.id; });
+    return hit ? s.name + ' ' + hit.visits + '회' : '';
+  }).filter(Boolean).join(' · ');
+  var legacyInfo = custRows.map(function (m) {
+    return storeTag(m.store_id) + ' ' + esc([m.legacy_member_no ? '예전 회원번호 ' + m.legacy_member_no : '', m.gender, m.region, m.joined_at ? '가입 ' + m.joined_at.slice(0, 10) : ''].filter(Boolean).join(' · '));
+  }).join('<br>');
+  var memoStores = state.allowedIds;
+  var sheet = openSheet(
+    '<div class="sheet-head"><h2>' + esc(c.name) + ' <span class="muted">' + esc(formatPhone(c.phone)) + '</span></h2><button class="btn" data-close>닫기</button></div>' +
+    '<div class="sheet-body">' +
+      '<section class="panel"><h3>매장별 이용</h3><div>' + esc(countText || '이용 기록 없음') + '</div>' +
+        (legacyInfo ? '<div class="muted">' + legacyInfo + '</div>' : '') +
+        (phone ? '<a class="btn small" href="tel:' + esc(phone) + '">전화</a>' : '') +
+      '</section>' +
+      (phone ? '<section class="panel"><h3>고객 메모</h3>' + memoStores.map(function (sid) {
+        var m = custRows.find(function (x) { return x.store_id === sid && x.memo; }) || custRows.find(function (x) { return x.store_id === sid; });
+        return '<label>' + esc(store(sid).name) + '<textarea data-memo-store="' + sid + '">' + esc(m && m.memo || '') + '</textarea></label>';
+      }).join('') + '<button class="btn" id="save-memo">메모 저장</button></section>' : '') +
+      '<section class="panel"><h3>예약 ' + rows.length + '건</h3><div class="res-list" id="cust-list">' +
+        rows.map(function (r) { return cardHtml(r, extras, { showDate: true, showStore: true }); }).join('') + '</div></section>' +
+    '</div>');
+  bindCards($('#cust-list', sheet), rows);
+  var saveBtn = $('#save-memo', sheet);
+  if (saveBtn) saveBtn.addEventListener('click', async function () {
+    for (var i = 0; i < memoStores.length; i += 1) {
+      var sid = memoStores[i];
+      var text = $('[data-memo-store="' + sid + '"]', sheet).value.trim();
+      var existing = custRows.find(function (x) { return x.store_id === sid && x.memo; }) || custRows.find(function (x) { return x.store_id === sid; });
+      var res = existing
+        ? await db.from('customers').update({ memo: text || null, updated_at: new Date().toISOString() }).eq('id', existing.id)
+        : (text ? await db.from('customers').insert({ store_id: sid, phone_norm: phone, name: c.name, memo: text }) : { error: null });
+      if (res.error) return fail(res.error);
+    }
+    toast('고객 메모를 저장했습니다.');
+  });
+}
+
+// ---------- 견적 사이트·카톡 알림 링크로 받은 값 ----------
+// 예: #new?store=choice&name=홍길동&phone=010...&date=2027-01-02&time=10:00&l4a=2&l4c=1&eq=3&cl=2&lesson=오전스키&memo=...&src=quote
+function prefillFromParams(p) {
+  var code = p.get('store');
+  var s = state.stores.find(function (x) { return x.code === code || String(x.id) === code; });
+  var row = { source: p.get('src') || 'staff', homepage_url: p.get('url') || null };
+  if (s && state.allowedIds.indexOf(s.id) >= 0) row.store_id = s.id;
+  ['name', 'phone', 'memo'].forEach(function (k) { if (p.get(k)) row[k] = p.get(k); });
+  if (/^\d{4}-\d{2}-\d{2}$/.test(p.get('date') || '')) row.visit_date = p.get('date');
+  if (p.get('time')) row.visit_time = p.get('time');
+  LIFT_TYPES.forEach(function (t) {
+    var n = t[0].charAt(0);
+    row['lift_' + t[0] + '_adult'] = Number(p.get('l' + n + 'a')) || 0;
+    row['lift_' + t[0] + '_child'] = Number(p.get('l' + n + 'c')) || 0;
+  });
+  row.equip_normal = Number(p.get('eq')) || 0;
+  row.cloth_normal = Number(p.get('cl')) || 0;
+  if (p.get('lesson')) row.lesson = p.get('lesson');
+  return row;
+}
+
+// ---------- 예약 등록·수정 ----------
+function stepper(name, value) {
+  return '<span class="stepper"><button type="button" data-step="-1" aria-label="빼기">−</button>' +
+    '<input type="number" min="0" inputmode="numeric" name="' + name + '" value="' + (value || 0) + '">' +
+    '<button type="button" data-step="1" aria-label="더하기">+</button></span>';
+}
+function timeOptions(selected) {
+  var list = ['시간 미정'];
+  for (var h = 6; h <= 23; h += 1) list.push(String(h).padStart(2, '0') + ':00');
+  if (selected && list.indexOf(selected) < 0) list.push(selected);
+  return list.map(function (t) { return '<option' + (t === (selected || '시간 미정') ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('');
+}
+function nolLessonRow(l) {
+  l = l || { slot: 'am', sport: 'ski', level: 1, people: 1 };
+  function opts(list, v) { return list.map(function (o) { return '<option value="' + o[0] + '"' + (String(o[0]) === String(v) ? ' selected' : '') + '>' + o[1] + '</option>'; }).join(''); }
+  return '<div class="lesson-row"><select data-l="slot">' + opts(NOL_LESSON_SLOTS, l.slot) + '</select>' +
+    '<select data-l="sport">' + opts(NOL_LESSON_SPORTS, l.sport) + '</select>' +
+    '<select data-l="level">' + opts([[1, '레벨1'], [2, '레벨2']], l.level) + '</select>' +
+    '<input data-l="people" type="number" min="1" max="5" value="' + (l.people || 1) + '" aria-label="인원">' +
+    '<button type="button" class="btn small danger" data-remove-lesson>삭제</button></div>';
+}
+
+async function openEditor(existing, prefill) {
+  var r = existing ? Object.assign({}, existing) : Object.assign({
+    store_id: state.storeFilter !== 'all' ? Number(state.storeFilter) : state.allowedIds[0],
+    visit_date: state.view === 'day' ? state.date : todayKST(), visit_time: '시간 미정', source: 'staff'
+  }, prefill || {});
+  if (!r.store_id) r.store_id = state.allowedIds[0];
+  var legacyItems = [];
+  if (existing && existing.source === 'legacy') {
+    var it = await db.from('reservation_items').select('*').eq('reservation_id', existing.id).order('line_no');
+    legacyItems = it.data || [];
+  }
+  var storeOptions = state.allowedIds.map(function (id) { return '<option value="' + id + '"' + (id === r.store_id ? ' selected' : '') + '>' + esc(store(id).name) + '</option>'; }).join('');
+  var liftRows = LIFT_TYPES.map(function (t) {
+    return '<tr><td>' + t[1] + '</td><td>' + stepper('lift_' + t[0] + '_adult', r['lift_' + t[0] + '_adult']) + '</td><td>' + stepper('lift_' + t[0] + '_child', r['lift_' + t[0] + '_child']) + '</td></tr>';
+  }).join('');
+  var sheet = openSheet(
+    '<form id="res-form" novalidate>' +
+    '<div class="sheet-head"><h2>' + (existing ? '예약 수정' : '예약 등록') + '</h2>' +
+      (existing && !existing.checked_at ? '<span class="tag new">새 접수</span>' : '') +
+      '<button type="button" class="btn" data-close>닫기</button></div>' +
+    '<div class="sheet-body">' +
+      (prefill && prefill.source && prefill.source !== 'staff' ? '<p class="notice info">' + esc(SOURCE_LABEL[prefill.source] || prefill.source) + '에서 넘어온 내용입니다. 확인 후 저장하세요.' +
+        (prefill.homepage_url ? ' <a href="' + esc(prefill.homepage_url) + '" target="_blank" rel="noopener">원문 보기</a>' : '') + '</p>' : '') +
+      '<section class="panel">' +
+        '<div class="grid2">' +
+          '<label>매장<select name="store_id"' + (existing ? ' disabled' : '') + '>' + storeOptions + '</select></label>' +
+          '<label>입금상태<select name="deposit_status"></select></label>' +
+        '</div>' +
+        '<div class="grid2">' +
+          '<label>이름<input name="name" required value="' + esc(r.name || '') + '"></label>' +
+          '<label>전화번호<input name="phone" type="tel" inputmode="tel" value="' + esc(formatPhone(r.phone || '')) + '"></label>' +
+        '</div>' +
+        '<div id="customer-info"></div>' +
+        '<div class="grid2">' +
+          '<label>이용일<input name="visit_date" type="date" required value="' + esc(r.visit_date || '') + '"><span id="day-type" class="muted"></span></label>' +
+          '<label>도착시간<select name="visit_time">' + timeOptions(r.visit_time) + '</select></label>' +
+        '</div>' +
+        '<p class="notice" id="nol-notice" hidden></p>' +
+      '</section>' +
+      '<section class="panel"><h3>리프트권</h3>' +
+        (legacyItems.length ? '<div class="notice info">예전 사이트 권종: ' + legacyItems.map(function (it) {
+          return esc(it.ticket_type) + ' 대' + (it.adult_count || 0) + '×' + won(it.adult_price) + ' 소' + (it.child_count || 0) + '×' + won(it.child_price);
+        }).join(' / ') + '<br>인원을 바꾸면 지금 단가로 다시 계산합니다.</div>' : '') +
+        '<table class="stepper-table"><thead><tr><th></th><th>대인</th><th>소인</th></tr></thead><tbody>' + liftRows + '</tbody></table>' +
+      '</section>' +
+      '<section class="panel"><h3>렌탈 · 강습</h3>' +
+        '<div class="grid3"><label>장비 ' + stepper('equip_normal', r.equip_normal) + '</label><label>의류 ' + stepper('cloth_normal', r.cloth_normal) + '</label></div>' +
+        '<div id="nol-extra" class="grid3">' +
+          '<label>프리미엄 장비 ' + stepper('equip_premium', r.equip_premium) + '</label>' +
+          '<label>프리미엄 의류 ' + stepper('cloth_premium', r.cloth_premium) + '</label>' +
+          '<label>헬멧 ' + stepper('helmet_count', r.helmet_count) + '</label>' +
+          '<label>고글 ' + stepper('goggle_count', r.goggle_count) + '</label>' +
+          '<label>바이저 헬멧 ' + stepper('visor_count', r.visor_count) + '</label>' +
+          '<div class="checks"><label><input type="checkbox" name="helmet_own"' + (r.helmet_own ? ' checked' : '') + '> 헬멧 지참</label></div>' +
+        '</div>' +
+        '<div id="lesson-simple"><label>강습<select name="lesson">' + LESSON_CHOICES.concat(r.lesson && LESSON_CHOICES.indexOf(r.lesson) < 0 ? [r.lesson] : []).map(function (l) {
+          return '<option value="' + esc(l) + '"' + (l === (r.lesson || '') ? ' selected' : '') + '>' + esc(l || '없음') + '</option>'; }).join('') + '</select></label></div>' +
+        '<div id="lesson-nol"><div class="muted">강습 (팀당 최대 5명)</div><div id="nol-lessons">' + nolLessons(r).map(nolLessonRow).join('') + '</div>' +
+          '<div class="checks"><button type="button" class="btn small" id="add-lesson">+ 강습 추가</button>' +
+          '<label><input type="checkbox" name="lesson_paid"' + (r.lesson_paid ? ' checked' : '') + '> 강습료 입금 완료</label></div></div>' +
+      '</section>' +
+      '<section class="panel" id="price-panel"><h3>금액</h3>' +
+        '<div class="price-line"><span>리프트권 (<span id="price-day"></span>)</span><span class="num" id="price-base"></span></div>' +
+        '<label>증감 (할인은 마이너스)<input name="adjust_price" type="number" step="1000" value="' + (r.adjust_price || 0) + '"></label>' +
+        '<div class="price-line total"><span>합계</span><span class="num" id="price-total"></span></div>' +
+      '</section>' +
+      '<section class="panel">' +
+        '<label>고객 요청사항<textarea name="memo">' + esc(r.memo || '') + '</textarea></label>' +
+        '<label>직원 메모<textarea name="admin_memo">' + esc(r.admin_memo || '') + '</textarea></label>' +
+        (!existing ? '<div class="checks" id="notify-row"><label><input type="checkbox" name="send_notice" checked> 고객에게 접수 안내 보내기 (놀러와 알림톡)</label></div>' : '') +
+      '</section>' +
+      (existing ? '<section class="panel" id="extra-panel"><h3>기록</h3><div class="history" id="history">불러오는 중...</div></section>' : '') +
+    '</div>' +
+    '<div class="sheet-foot">' +
+      (existing && !existing.deleted_at ? '<button type="button" class="btn danger" id="trash-btn">휴지통으로</button>' : '') +
+      (existing && isNolleowa(existing.store_id) ? '<button type="button" class="btn" id="deposit-req-btn">입금 요청 보내기</button>' : '') +
+      '<span class="spacer"></span>' +
+      '<button type="submit" class="btn primary">' + (existing ? '저장' : '등록') + '</button>' +
+    '</div></form>');
+
+  var form = $('#res-form', sheet);
+  var liftDirty = false;
+  function field(name) { return form.elements[name]; }
+  function num(name) { return Math.max(0, Number(field(name) && field(name).value) || 0); }
+  function currentStore() { return Number(field('store_id').value); }
+
+  function syncStore() {
+    var sid = currentStore();
+    var statuses = store(sid).deposit_statuses;
+    var cur = r.store_id === sid && r.deposit_status ? r.deposit_status : statuses[0];
+    field('deposit_status').innerHTML = statuses.map(function (s) { return '<option' + (s === cur ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('');
+    var nol = isNolleowa(sid);
+    $('#nol-extra', sheet).hidden = !nol;
+    $('#lesson-nol', sheet).hidden = !nol;
+    $('#lesson-simple', sheet).hidden = nol;
+    var notifyRow = $('#notify-row', sheet);
+    if (notifyRow) notifyRow.hidden = !nol;
+    syncNotice();
+    syncPrice();
+  }
+  function syncNotice() {
+    var box = $('#nol-notice', sheet);
+    if (!isNolleowa(currentStore())) { box.hidden = true; return; }
+    var next = field('deposit_status').value;
+    var msg = '';
+    if (existing && next !== existing.deposit_status && next === '예약 완료') msg = '저장하면 고객에게 예약 확정 안내(알림톡)가 나갑니다.';
+    if (existing && next !== existing.deposit_status && next === '취소') msg = '저장하면 고객에게 취소 안내(알림톡)가 나갑니다.';
+    box.textContent = msg;
+    box.hidden = !msg;
+  }
+  function syncPrice() {
+    var date = field('visit_date').value;
+    var info = dayInfo(date);
+    $('#day-type', sheet).textContent = date ? info.dow + '요일 · ' + info.label : '';
+    var keepLegacy = existing && existing.source === 'legacy' && !liftDirty && existing.base_price != null;
+    var unit = liftUnitPrices(currentStore(), date);
+    var row = {};
+    LIFT_TYPES.forEach(function (t) { row['lift_' + t[0] + '_adult'] = num('lift_' + t[0] + '_adult'); row['lift_' + t[0] + '_child'] = num('lift_' + t[0] + '_child'); });
+    var base = keepLegacy ? existing.base_price : liftTotal(row, unit);
+    var adjust = Number(field('adjust_price').value) || 0;
+    $('#price-day', sheet).textContent = keepLegacy ? '예전 사이트 금액' : (unit.day === 'weekend' ? '주말·공휴일 단가' : '주중 단가');
+    $('#price-base', sheet).textContent = won(base) + '원';
+    $('#price-total', sheet).textContent = won(base + adjust) + '원';
+    return { base: base, adjust: adjust, unit: unit, keepLegacy: keepLegacy };
+  }
+
+  $all('.stepper', sheet).forEach(function (s) {
+    var input = $('input', s);
+    $all('button', s).forEach(function (b) {
+      b.addEventListener('click', function () {
+        input.value = Math.max(0, (Number(input.value) || 0) + Number(b.dataset.step));
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    });
+  });
+  form.addEventListener('input', function (e) {
+    if (e.target.name && e.target.name.indexOf('lift_') === 0) liftDirty = true;
+    if (e.target.name === 'deposit_status') syncNotice();
+    syncPrice();
+  });
+  field('store_id').addEventListener('change', function () { syncStore(); lookupCustomer(); });
+  field('deposit_status').addEventListener('change', syncNotice);
+  field('phone').addEventListener('change', lookupCustomer);
+  field('visit_date').addEventListener('change', function () { syncPrice(); lookupCustomer(); });
+  $('#add-lesson', sheet).addEventListener('click', function () { $('#nol-lessons', sheet).insertAdjacentHTML('beforeend', nolLessonRow()); });
+  $('#nol-lessons', sheet).addEventListener('click', function (e) { if (e.target.matches('[data-remove-lesson]')) e.target.closest('.lesson-row').remove(); });
+
+  async function lookupCustomer() {
+    var box = $('#customer-info', sheet);
+    var phone = digits(field('phone').value);
+    if (phone.length < 9) { box.innerHTML = ''; return; }
+    var sid = currentStore();
+    var results = await Promise.all([
+      db.rpc('phone_store_visits', { p_phone: phone }),
+      db.from('reservations').select('id,name,visit_time').eq('store_id', sid).eq('phone_norm', phone).eq('visit_date', field('visit_date').value).is('deleted_at', null),
+      db.from('customers').select('store_id,memo').eq('phone_norm', phone).eq('store_id', sid).not('memo', 'is', null)
+    ]);
+    var counts = results[0].data || [];
+    var here = counts.find(function (x) { return x.store_id === sid; });
+    var visits = here ? Number(here.visits) : 0;
+    var others = counts.filter(function (x) { return x.store_id !== sid; }).map(function (x) { return store(x.store_id).name + ' ' + x.visits + '회'; });
+    var dups = (results[1].data || []).filter(function (x) { return !existing || x.id !== existing.id; });
+    var memos = (results[2].data || []).map(function (m) { return m.memo; });
+    box.innerHTML =
+      '<div class="notice info"><span class="loyal ' + loyaltyClass(visits) + '"></span> ' + esc(store(sid).name) + ' ' + loyaltyLabel(visits) +
+        (others.length ? ' · 다른 매장 ' + esc(others.join(', ')) : '') +
+        (memos.length ? '<br>고객 메모: ' + esc(memos.join(' / ')) : '') + '</div>' +
+      (dups.length ? '<div class="notice">같은 날 같은 번호로 예약이 이미 있습니다: ' + esc(dups.map(function (d) { return d.name + ' ' + d.visit_time; }).join(', ')) + '</div>' : '');
+  }
+
+  syncStore();
+  lookupCustomer();
+  if (existing) loadHistory(existing, sheet);
+
+  var trashBtn = $('#trash-btn', sheet);
+  if (trashBtn) trashBtn.addEventListener('click', async function () {
+    if (!confirm(existing.name + ' 예약을 휴지통으로 옮길까요?')) return;
+    var res = await db.from('reservations').update({ deleted_at: new Date().toISOString() }).eq('id', existing.id);
+    if (res.error) return fail(res.error);
+    toast('휴지통으로 옮겼습니다.');
+    sheet.close();
+  });
+  var depBtn = $('#deposit-req-btn', sheet);
+  if (depBtn) depBtn.addEventListener('click', async function () {
+    if (!confirm('고객에게 입금 요청 안내(알림톡)를 보낼까요? 입금상태는 \'예약 완료(미입금)\'이 됩니다.')) return;
+    var res = await db.rpc('request_deposit', { p_ids: [existing.id] });
+    if (res.error) return fail(res.error);
+    toast(res.data && res.data.queued ? '입금 요청 안내를 보냈습니다.' : '보낼 대상이 아닙니다 (입금 전 예약만 가능).');
+    sheet.close();
+  });
+
+  form.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    var name = field('name').value.trim();
+    var date = field('visit_date').value;
+    if (!name) { field('name').focus(); return toast('이름을 입력해 주세요.'); }
+    if (!date) { field('visit_date').focus(); return toast('이용일을 입력해 주세요.'); }
+    var sid = currentStore();
+    var price = syncPrice();
+    var row = {
+      store_id: sid, name: name, phone: formatPhone(field('phone').value.trim()), visit_date: date,
+      visit_time: field('visit_time').value === '시간 미정' ? '' : field('visit_time').value,
+      deposit_status: field('deposit_status').value,
+      equip_normal: num('equip_normal'), cloth_normal: num('cloth_normal'),
+      memo: field('memo').value.trim() || null, admin_memo: field('admin_memo').value.trim() || null,
+      adjust_price: price.adjust, base_price: price.base, total_price: price.base + price.adjust
+    };
+    LIFT_TYPES.forEach(function (t) { row['lift_' + t[0] + '_adult'] = num('lift_' + t[0] + '_adult'); row['lift_' + t[0] + '_child'] = num('lift_' + t[0] + '_child'); });
+    if (!price.keepLegacy) row.lift_prices = price.unit;
+    if (isNolleowa(sid)) {
+      ['equip_premium', 'cloth_premium', 'helmet_count', 'goggle_count', 'visor_count'].forEach(function (k) { row[k] = num(k); });
+      row.helmet_own = field('helmet_own').checked;
+      row.lessons = $all('#nol-lessons .lesson-row', sheet).map(function (div) {
+        return { slot: $('[data-l=slot]', div).value, sport: $('[data-l=sport]', div).value,
+                 level: Number($('[data-l=level]', div).value), people: Math.min(5, Math.max(1, Number($('[data-l=people]', div).value) || 1)) };
+      });
+      row.lesson_paid = row.lessons.length > 0 && field('lesson_paid').checked;
+    } else {
+      row.lesson = field('lesson').value || null;
+    }
+    var btn = $('button[type=submit]', sheet);
+    btn.disabled = true;
+    try {
+      if (existing) {
+        if (isNolleowa(sid) && !(await confirmNolleowaNotice(existing.deposit_status, row.deposit_status))) return;
+        var upd = await db.from('reservations').update(row).eq('id', existing.id);
+        if (upd.error) throw upd.error;
+        if (existing.source === 'legacy' && liftDirty) await db.from('reservation_items').delete().eq('reservation_id', existing.id);
+        toast('저장했습니다.');
+      } else {
+        var dup = await db.from('reservations').select('id').eq('store_id', sid).eq('phone_norm', digits(row.phone)).eq('visit_date', date).is('deleted_at', null);
+        if (digits(row.phone) && dup.data && dup.data.length && !confirm('같은 날 같은 전화번호 예약이 이미 있습니다. 그래도 등록할까요?')) return;
+        row.source = r.source || 'staff';
+        row.homepage_url = r.homepage_url || null;
+        row.checked_at = new Date().toISOString();
+        row.checked_by = state.me.name;
+        var silent = isNolleowa(sid) && !field('send_notice').checked;
+        if (silent) {
+          // 휴지통 상태로 저장하면 알림이 나가지 않는다. 바로 꺼낸다 (놀러와 관리자와 같은 방식).
+          row.deleted_at = new Date().toISOString();
+          var ins = await db.from('reservations').insert(row).select('id').single();
+          if (ins.error) throw ins.error;
+          var back = await db.from('reservations').update({ deleted_at: null }).eq('id', ins.data.id);
+          if (back.error) throw back.error;
+        } else {
+          var ins2 = await db.from('reservations').insert(row);
+          if (ins2.error) throw ins2.error;
+        }
+        toast(store(sid).name + ' ' + name + ' 예약을 등록했습니다.');
+        state.date = date;
+      }
+      sheet.close();
+      refreshNewCount();
+    } catch (err) {
+      fail(err);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // 새 접수 예약을 열면 확인 처리 버튼
+  if (existing && !existing.checked_at) {
+    var head = $('.sheet-head', sheet);
+    var checkBtn = document.createElement('button');
+    checkBtn.type = 'button';
+    checkBtn.className = 'btn';
+    checkBtn.textContent = '확인 처리';
+    head.insertBefore(checkBtn, head.lastChild);
+    checkBtn.addEventListener('click', async function () {
+      var res = await db.from('reservations').update({ checked_at: new Date().toISOString(), checked_by: state.me.name }).eq('id', existing.id);
+      if (res.error) return fail(res.error);
+      existing.checked_at = new Date().toISOString();
+      checkBtn.remove();
+      $('.tag.new', head) && $('.tag.new', head).remove();
+      refreshNewCount();
+    });
+  }
+}
+
+var FIELD_LABEL = {
+  name: '이름', phone: '전화', visit_date: '이용일', visit_time: '도착시간', deposit_status: '입금상태', memo: '요청사항', admin_memo: '직원 메모',
+  lift_3h_adult: '3시간 대인', lift_3h_child: '3시간 소인', lift_4h_adult: '4시간 대인', lift_4h_child: '4시간 소인', lift_6h_adult: '6시간 대인', lift_6h_child: '6시간 소인',
+  equip_normal: '장비', cloth_normal: '의류', equip_premium: '프리미엄 장비', cloth_premium: '프리미엄 의류', helmet_count: '헬멧', goggle_count: '고글', visor_count: '바이저',
+  lesson: '강습', lessons: '강습', lesson_paid: '강습료 입금', total_price: '합계', adjust_price: '증감', checked_at: '확인', deleted_at: '휴지통'
+};
+var LOG_HIDDEN = ['phone_norm', 'base_price', 'lift_prices', 'checked_by', 'status', 'cancelled_at', 'cancelled_by', 'helmet_own'];
+
+async function loadHistory(r, sheet) {
+  var jobs = [db.from('reservation_logs').select('*').eq('reservation_id', r.id).order('created_at', { ascending: false }).limit(50)];
+  if (isNolleowa(r.store_id)) jobs.push(db.from('reservation_notifications').select('kind,status,error,updated_at').eq('reservation_id', r.id));
+  var results = await Promise.all(jobs);
+  var logs = results[0].data || [];
+  var KIND = { received: '접수 안내', deposit_request: '입금 요청', confirmed: '확정 안내', cancelled: '취소 안내' };
+  var STATUS = { pending: '발송 대기', sending: '발송 중', sent: '발송 완료', failed: '발송 실패', skipped: '보내지 않음' };
+  var notices = (results[1] && results[1].data || []).map(function (n) {
+    return '<div>' + esc(KIND[n.kind] || n.kind) + ': <b>' + esc(STATUS[n.status] || n.status) + '</b> <span class="muted">' + esc(new Date(n.updated_at).toLocaleString('ko-KR')) + '</span>' + (n.error ? ' ' + esc(n.error) : '') + '</div>';
+  }).join('');
+  var lines = logs.map(function (l) {
+    var changes = l.changes ? Object.keys(l.changes).filter(function (k) { return LOG_HIDDEN.indexOf(k) < 0; }).map(function (k) {
+      var v = l.changes[k];
+      function show(x) { return x == null || x === '' ? '없음' : (typeof x === 'object' ? JSON.stringify(x) : String(x)); }
+      if (k === 'checked_at' || k === 'deleted_at') return (FIELD_LABEL[k] || k);
+      return (FIELD_LABEL[k] || k) + ' ' + show(v[0]) + ' → ' + show(v[1]);
+    }).join(', ') : '';
+    return '<div><b>' + esc(l.action) + '</b> ' + esc(l.actor || '') + ' <span class="muted">' + esc(new Date(l.created_at).toLocaleString('ko-KR')) + '</span>' + (changes ? '<br>' + esc(changes) : '') + '</div>';
+  }).join('');
+  var meta = '<div class="muted">등록: ' + esc(r.created_by || '') + ' ' + esc(new Date(r.created_at).toLocaleString('ko-KR')) +
+    (r.checked_by ? ' · 확인: ' + esc(r.checked_by) : '') + (r.legacy_reserve_seq ? ' · 예전 예약번호 ' + r.legacy_reserve_seq : '') + '</div>';
+  $('#history', sheet).innerHTML = meta + (notices ? '<div><b>고객 안내</b></div>' + notices : '') + (lines || '<div class="muted">수정 기록이 없습니다.</div>');
+}
+
+// ---------- 설정 ----------
+async function renderSettings() {
+  var main = $('#main');
+  var admin = state.me.is_admin;
+  main.innerHTML = '<div class="settings-grid">' +
+    '<section class="panel"><h3>내 계정</h3><div>' + esc(state.me.name) + ' <span class="muted">(' + esc(state.me.login_id) + ')</span> · ' +
+      esc(state.me.all_stores ? '전체 매장' : state.me.store_ids.map(function (id) { return store(id).name; }).join(', ')) + (admin ? ' · 관리자' : '') + '</div>' +
+      '<form id="pw-form" class="grid2"><label>새 비밀번호<input type="password" name="pw" minlength="6" autocomplete="new-password"></label>' +
+      '<label>새 비밀번호 확인<input type="password" name="pw2" minlength="6" autocomplete="new-password"></label></form>' +
+      '<div class="checks"><button class="btn" id="pw-save">비밀번호 변경</button><button class="btn danger" id="logout-btn">로그아웃</button></div></section>' +
+    '<section class="panel"><h3>리프트권 단가 <span class="muted">(네 매장 공통 · 예약 등록 때 자동 계산)</span></h3><div id="price-box"></div></section>' +
+    (admin ? '<section class="panel"><h3>직원 관리</h3><div id="staff-box">불러오는 중...</div><button class="btn" id="staff-add">+ 직원 추가</button></section>' : '') +
+    '<section class="panel"><h3>휴지통</h3><button class="btn" data-goto="trash">휴지통 열기</button></section>' +
+    '<section class="panel"><h3>공휴일 <span class="muted">(주말 요금 적용, 놀러와 관리자 화면에서 편집)</span></h3><div class="muted">' +
+      Object.keys(state.holidays).sort().filter(function (d) { return d >= todayKST(); }).slice(0, 12).map(function (d) { return esc(d + ' ' + state.holidays[d]); }).join(' · ') + '</div></section>' +
+  '</div>';
+  $('[data-goto=trash]', main).addEventListener('click', function () { setView('trash'); });
+  $('#logout-btn').addEventListener('click', logout);
+  $('#pw-save').addEventListener('click', async function () {
+    var f = $('#pw-form');
+    if (f.pw.value.length < 6) return toast('비밀번호는 6자 이상이어야 합니다.');
+    if (f.pw.value !== f.pw2.value) return toast('두 비밀번호가 다릅니다.');
+    var res = await db.auth.updateUser({ password: f.pw.value });
+    if (res.error) return fail(res.error);
+    f.reset();
+    toast('비밀번호를 바꿨습니다.');
+  });
+  renderPrices(admin);
+  if (admin) {
+    $('#staff-add').addEventListener('click', function () { openStaff(null); });
+    renderStaffList();
+  }
+}
+
+// 리프트권 단가는 네 매장이 같다. 표 하나로 보여 주고 저장하면 모든 매장에 같은 값을 넣는다.
+function renderPrices(editable) {
+  var box = $('#price-box');
+  var refStore = state.stores[0].id;
+  var html = '<div style="overflow-x:auto"><table class="data-table"><thead><tr><th>권종</th><th>주중 대인</th><th>주중 소인</th><th>주말·공휴일 대인</th><th>주말·공휴일 소인</th></tr></thead><tbody>';
+  LIFT_TYPES.forEach(function (t) {
+    html += '<tr><td>' + t[1] + '</td>';
+    ['weekday', 'weekend'].forEach(function (day) {
+      var p = state.prices[refStore + '|' + t[0] + '|' + day] || { adult_price: 0, child_price: 0 };
+      ['adult_price', 'child_price'].forEach(function (k) {
+        html += '<td class="num">' + (editable
+          ? '<input class="num" style="width:96px" inputmode="numeric" data-price="' + t[0] + '|' + day + '|' + k + '" value="' + won(p[k]) + '">'
+          : won(p[k])) + '</td>';
+      });
+    });
+    html += '</tr>';
+  });
+  html += '</tbody></table></div>' + (editable ? '<button class="btn" id="price-save">단가 저장 (네 매장 공통)</button>' : '');
+  box.innerHTML = html;
+  if (!editable) return;
+  $('#price-save').addEventListener('click', async function () {
+    var base = {};
+    $all('[data-price]', box).forEach(function (input) {
+      var k = input.dataset.price.split('|');
+      var key = k[0] + '|' + k[1];
+      base[key] = base[key] || { lift_type: k[0], day_type: k[1] };
+      base[key][k[2]] = Number(digits(input.value)) || 0;
+    });
+    var now = new Date().toISOString();
+    var list = [];
+    state.stores.forEach(function (s) {
+      Object.keys(base).forEach(function (key) {
+        list.push({ store_id: s.id, lift_type: base[key].lift_type, day_type: base[key].day_type,
+                    adult_price: base[key].adult_price, child_price: base[key].child_price, updated_at: now });
+      });
+    });
+    var res = await db.from('ticket_prices').upsert(list, { onConflict: 'store_id,lift_type,day_type' });
+    if (res.error) return fail(res.error);
+    list.forEach(function (p) { state.prices[p.store_id + '|' + p.lift_type + '|' + p.day_type] = p; });
+    renderPrices(true);
+    toast('리프트권 단가를 저장했습니다 (네 매장 공통).');
+  });
+}
+
+
+async function renderStaffList() {
+  var res = await db.from('staff').select('*').order('created_at');
+  if (res.error) return fail(res.error);
+  state.staffList = res.data;
+  $('#staff-box').innerHTML = '<table class="data-table"><thead><tr><th>이름</th><th>아이디</th><th>매장</th><th class="hide-m">권한</th><th>상태</th></tr></thead><tbody>' +
+    res.data.map(function (s, i) {
+      return '<tr class="cust-row" data-i="' + i + '"><td>' + esc(s.name) + '</td><td>' + esc(s.login_id) + '</td><td>' +
+        esc(s.all_stores ? '전체' : s.store_ids.map(function (id) { return store(id).name; }).join(', ')) + '</td><td class="hide-m">' + (s.is_admin ? '관리자' : '직원') + '</td><td>' +
+        (s.active ? '사용' : '<span class="muted">중지</span>') + '</td></tr>';
+    }).join('') + '</tbody></table>';
+  $all('#staff-box .cust-row').forEach(function (tr) { tr.addEventListener('click', function () { openStaff(state.staffList[Number(tr.dataset.i)]); }); });
+}
+
+function openStaff(s) {
+  var isNew = !s;
+  s = s || { name: '', login_id: '', all_stores: true, store_ids: [], is_admin: false, active: true };
+  var sheet = openSheet(
+    '<form id="staff-form">' +
+    '<div class="sheet-head"><h2>' + (isNew ? '직원 추가' : '직원 수정') + '</h2><button type="button" class="btn" data-close>닫기</button></div>' +
+    '<div class="sheet-body"><section class="panel">' +
+      '<div class="grid2"><label>이름<input name="name" required value="' + esc(s.name) + '"></label>' +
+      '<label>아이디 (영문 소문자·숫자)<input name="login_id" autocomplete="off" value="' + esc(s.login_id) + '"' + (isNew ? '' : ' disabled') + '></label></div>' +
+      '<label>' + (isNew ? '비밀번호 (6자 이상)' : '새 비밀번호 (바꿀 때만 입력)') + '<input name="password" type="text" autocomplete="off"></label>' +
+      '<div><div class="muted">매장 권한</div><div class="checks">' +
+        '<label><input type="checkbox" name="all_stores"' + (s.all_stores ? ' checked' : '') + '> 전체</label>' +
+        state.stores.map(function (st) {
+          return '<label><input type="checkbox" name="store" value="' + st.id + '"' + (s.store_ids.indexOf(st.id) >= 0 ? ' checked' : '') + '> ' + esc(st.name) + '</label>';
+        }).join('') +
+      '</div></div>' +
+      '<div class="checks"><label><input type="checkbox" name="is_admin"' + (s.is_admin ? ' checked' : '') + '> 관리자 (직원 관리·단가 수정)</label>' +
+      '<label><input type="checkbox" name="active"' + (s.active ? ' checked' : '') + '> 사용</label></div>' +
+      '<p class="error" id="staff-error" role="alert"></p>' +
+    '</section></div>' +
+    '<div class="sheet-foot"><span class="spacer"></span><button type="submit" class="btn primary">저장</button></div></form>');
+  var f = $('#staff-form', sheet);
+  function syncAll() { $all('input[name=store]', f).forEach(function (c) { c.disabled = f.all_stores.checked; }); }
+  f.all_stores.addEventListener('change', syncAll);
+  syncAll();
+  f.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    var stores = $all('input[name=store]:checked', f).map(function (c) { return Number(c.value); });
+    if (!f.all_stores.checked && !stores.length) { $('#staff-error').textContent = '매장을 하나 이상 선택해 주세요.'; return; }
+    var res = await db.rpc('admin_save_staff', {
+      p_user_id: isNew ? null : s.user_id, p_login_id: f.login_id.value, p_name: f.name.value, p_password: f.password.value || null,
+      p_all_stores: f.all_stores.checked, p_store_ids: stores, p_is_admin: f.is_admin.checked, p_active: f.active.checked
+    });
+    if (res.error) { $('#staff-error').textContent = res.error.message; return; }
+    toast('직원 정보를 저장했습니다.');
+    sheet.close();
+    renderSettings();
+  });
+}
+
+// ---------- 시작 ----------
+(async function init() {
+  var session = (await db.auth.getSession()).data.session;
+  var last = Number(localStorage.getItem('lastActivity') || 0);
+  if (session && last && Date.now() - last > IDLE_LOGOUT_MS) {
+    await db.auth.signOut();
+    session = null;
+  }
+  if (session) await startApp().catch(function (err) { fail(err); showLogin(); });
+  else showLogin();
+})();
+
+
+
+
