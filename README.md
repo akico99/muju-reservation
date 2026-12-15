@@ -16,9 +16,11 @@
 | name, phone, memo | 이름, 전화, 요청사항 |
 | date, time | YYYY-MM-DD, HH:MM |
 | l3a l3c l4a l4c l6a l6c | 3·4·6시간권 대인·소인 인원 |
-| eq, cl | 장비, 의류 인원 |
+| nla, nlc | 리프트권 미필요 대인·소인 인원 |
+| combined | 1이면 통합권 |
+| eq, cl | 장비, 의류 인원 (렌탈 칸을 뺀 뒤로는 읽지 않음) |
 | lessons | 강습 팀별 인원 (예: 오전스키:2,야간보드:1). 예전 형식 lesson=오전스키도 받음 |
-| rooms, room_date, nights | 리조트 객실 수 (예: silver:1,gold:2), 숙박 시작일, 박수. 객실 금액은 room-prices.js 요금표로 계산 |
+| rooms, room_date, nights | 리조트 객실 수 (예: silver:1,gold:2), 숙박 시작일, 박수. 객실 기능을 주석 처리해 지금은 읽지 않음 |
 | src | quote(견적), homepage, kakao |
 | url | 원문 게시글 주소 |
 

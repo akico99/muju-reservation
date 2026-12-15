@@ -915,6 +915,10 @@ function prefillFromParams(p) {
     row['lift_' + t[0] + '_adult'] = Number(p.get('l' + n + 'a')) || 0;
     row['lift_' + t[0] + '_child'] = Number(p.get('l' + n + 'c')) || 0;
   });
+  // 리프트권 미필요 인원(nla, nlc)과 통합권(combined=1)
+  row.nolift_adult = Number(p.get('nla')) || 0;
+  row.nolift_child = Number(p.get('nlc')) || 0;
+  row.lift_combined = p.get('combined') === '1';
   // lessons=오전스키:2,오후보드:1 (팀별 인원) 또는 lesson=오전스키
   // [객실 기능 보관] rooms=gold:1,silver:2 & room_date=YYYY-MM-DD & nights=2
   // (p.get('rooms') || '').split(',').forEach(function (part) {
