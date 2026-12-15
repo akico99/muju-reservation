@@ -1191,8 +1191,9 @@ async function openEditor(existing, prefill, autoSave) {
         if (digits(row.phone) && dup.data && dup.data.length && !confirm('같은 날 같은 전화번호 예약이 이미 있습니다. 그래도 등록할까요?')) return;
         row.source = r.source || 'staff';
         row.homepage_url = r.homepage_url || null;
-        row.checked_at = new Date().toISOString();
-        row.checked_by = state.me.name;
+        // 카톡 바로 등록은 직원 확인 전이라 새 접수로 남긴다
+        row.checked_at = autoSave ? null : new Date().toISOString();
+        row.checked_by = autoSave ? null : state.me.name;
         var silent = isNolleowa(sid) && !field('send_notice').checked;
         if (silent) {
           // 휴지통 상태로 저장하면 알림이 나가지 않는다. 바로 꺼낸다 (놀러와 관리자와 같은 방식).
@@ -1205,7 +1206,7 @@ async function openEditor(existing, prefill, autoSave) {
           var ins2 = await db.from('reservations').insert(row);
           if (ins2.error) throw ins2.error;
         }
-        toast(store(sid).name + ' ' + name + ' 예약을 등록했습니다.');
+        toast(store(sid).name + ' ' + name + (autoSave ? ' 예약을 새 접수에 넣었습니다. 내용을 보고 "확인"을 눌러 주세요.' : ' 예약을 등록했습니다.'));
         if (date < state.from || date > state.to) { state.from = date; state.to = date; }
         // 다른 매장 탭을 보고 있었으면 등록한 매장 탭으로 옮겨 바로 보이게 한다
         if (state.storeFilter !== 'all' && String(state.storeFilter) !== String(sid)) {
@@ -1213,6 +1214,7 @@ async function openEditor(existing, prefill, autoSave) {
           localStorage.setItem('storeFilter', state.storeFilter);
           renderStoreTabs();
         }
+        if (autoSave) setView('new');
       }
       sheet.close();
       refreshNewCount();
