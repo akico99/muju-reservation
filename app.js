@@ -95,11 +95,11 @@ function storeTag(id) {
   return '<span class="tag store" style="--store:' + esc(s.color) + '">' + esc(s.name) + '</span>';
 }
 function isNolleowa(storeId) { return Number(storeId) === NOLLEOWA_STORE_ID; }
-// 국가대표·스카이·초이스 중 문자 발신번호가 설정된 매장 (미입금 → 입금 안내, 5만입금 → 확정 안내 문자)
+// 국가대표·스카이·초이스 중 문자 발신번호가 설정된 매장 (미입금 → 입금 안내, 예약 완료 → 확정 안내 문자)
 function storeSmsOn(storeId) { return !isNolleowa(storeId) && !!store(storeId).sms_sender; }
-// 이 상태로 바뀌면 확정 안내 문자가 나가는가 (스카이는 예약금이 없어 '예약 완료'도 확정)
-function storeConfirmStatus(storeId, status) { return status === '5만입금' || (Number(storeId) === 2 && status === '예약 완료'); }
-// 입금상태별 색: 미입금 빨강, 5만입금 주황, 부분입금 노랑, 입금 초록, Npay 네이버 초록, 취소 회색
+// 이 상태로 바뀌면 확정 안내 문자가 나가는가 (세 매장 모두 '예약 완료'. 예전 '5만입금'은 DB에서 '예약 완료'로 바뀐다)
+function storeConfirmStatus(storeId, status) { return status === '예약 완료' || status === '5만입금'; }
+// 입금상태별 색: 미입금 빨강, 예약 완료(세 매장) 주황, 부분입금 노랑, 입금 초록, Npay 네이버 초록, 취소 회색
 var DEPOSIT_CLASS = {
   '미입금': 'unpaid', '예약 신청(미입금)': 'unpaid',
   '5만입금': 'deposit', '예약 완료(미입금)': 'deposit',
@@ -108,7 +108,11 @@ var DEPOSIT_CLASS = {
   'Npay': 'npay',
   '취소': 'cancel'
 };
-function depClass(status) { return DEPOSIT_CLASS[status] || 'unpaid'; }
+// 세 매장의 '예약 완료'는 예약금만 받은 상태라 주황, 놀러와 '예약 완료'는 초록
+function depClass(status, storeId) {
+  if (status === '예약 완료' && storeId != null && !isNolleowa(storeId)) return 'deposit';
+  return DEPOSIT_CLASS[status] || 'unpaid';
+}
 function isCancelled(r) { return r.deposit_status === '취소'; }
 // 인원 정보 칸 이름: 리프트권은 lift_3h_adult 같은 칸, 리프트권 미필요는 nolift_adult 칸
 function peopleCol(type, who) { return type === 'none' ? 'nolift_' + who : 'lift_' + type + '_' + who; }
@@ -338,8 +342,13 @@ function startRealtime() {
   state.realtime = db.channel('reservations-live')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'reservations' }, function (payload) {
       var row = payload.new || {};
-      if (payload.eventType === 'INSERT' && !row.checked_at && row.created_by !== (state.me && state.me.name)) {
-        toast('새 접수: ' + store(row.store_id).name + ' ' + (row.name || '') + ' (' + (row.visit_date || '') + ')');
+      if (payload.eventType === 'INSERT' && row.created_by !== (state.me && state.me.name)) {
+        if (!row.checked_at) {
+          toast('새 접수: ' + store(row.store_id).name + ' ' + (row.name || '') + ' (' + (row.visit_date || '') + ')');
+        } else if (isNolleowa(row.store_id) && row.source === 'homepage') {
+          // 놀러와 홈페이지 신청은 새 접수를 거치지 않고 바로 등록되므로 관리자에게 따로 알린다
+          toast('놀러와 새 예약: ' + (row.name || '') + ' (' + (row.visit_date || '') + ')');
+        }
       }
       clearTimeout(startRealtime.timer);
       startRealtime.timer = setTimeout(function () {
@@ -442,8 +451,8 @@ function cardHtml(r, extras, opts) {
     '</div>' +
     '<div class="res-items">' + (chips.length ? chips.join('') : '<span class="muted">항목 없음</span>') + '</div>' +
     '<div class="res-pay">' +
-      (opts.trash ? '<span class="dep ' + depClass(r.deposit_status) + '">' + esc(r.deposit_status) + '</span>'
-                  : '<select class="dep ' + depClass(r.deposit_status) + '" data-action="deposit" aria-label="예약상태">' + options + '</select>') +
+      (opts.trash ? '<span class="dep ' + depClass(r.deposit_status, r.store_id) + '">' + esc(r.deposit_status) + '</span>'
+                  : '<select class="dep ' + depClass(r.deposit_status, r.store_id) + '" data-action="deposit" aria-label="예약상태">' + options + '</select>') +
     '</div>' +
     (memo ? '<div class="res-memo">' + memo + '</div>' : '') +
     (actions ? '<div class="res-actions">' + actions + '</div>' : '') +
@@ -473,7 +482,7 @@ function bindCards(container, rows) {
         return render();
       }
       r.deposit_status = next;
-      sel.className = 'dep ' + depClass(next);
+      sel.className = 'dep ' + depClass(next, r.store_id);
       toast(r.name + ' · ' + next);
     });
     $all('button[data-action]', card).forEach(function (b) {
@@ -493,7 +502,7 @@ function bindCards(container, rows) {
   });
 }
 
-// 놀러와 예약은 예약상태를 바꾸면 고객에게 안내가 자동으로 나간다. 문자가 켜진 매장은 5만입금으로 바꾸면 확정 안내 문자가 나간다
+// 놀러와 예약은 예약상태를 바꾸면 고객에게 안내가 자동으로 나간다. 문자가 켜진 매장은 예약 완료로 바꾸면 확정 안내 문자가 나간다
 // 취소는 모든 매장에서 휴지통으로 옮겨진다 (휴지통에서 복원 가능, 취소 기록은 자동 삭제되지 않음)
 async function confirmStatusChange(storeId, before, after) {
   if (before === after) return true;
@@ -703,7 +712,7 @@ function renderSummary(rows, extras) {
       return '<b>' + esc(k) + '</b> ' + lessonKinds[k].teams + '팀' + (lessonKinds[k].people ? '·' + lessonKinds[k].people + '명' : ''); }).join(' / ') : '없음') + '</span>' +
       // [객실 기능 보관]
       // (rooms ? '<span>객실 ' + rooms + '실' + (roomTotal ? ' ' + won(roomTotal) + '원' : '') + (roomUnpaid ? ' · <b class="room-pay unpaid">객실 미입금 ' + roomUnpaid + '건</b>' : '') + '</span>' : '') +
-      Object.keys(deposit).map(function (k) { return '<span class="dep ' + depClass(k) + '">' + esc(k) + ' ' + deposit[k] + '</span>'; }).join('') +
+      Object.keys(deposit).map(function (k) { return '<span class="dep ' + depClass(k, state.storeFilter !== 'all' ? state.storeFilter : null) + '">' + esc(k) + ' ' + deposit[k] + '</span>'; }).join('') +
     '</div></section>' : '';
 }
 
@@ -1108,7 +1117,7 @@ async function openEditor(existing, prefill, autoSave) {
     syncPrice();
   }
   function syncNotice() {
-    field('deposit_status').className = 'dep ' + depClass(field('deposit_status').value);
+    field('deposit_status').className = 'dep ' + depClass(field('deposit_status').value, currentStore());
     var box = $('#nol-notice', sheet);
     var next = field('deposit_status').value;
     var msg = '';
@@ -1420,7 +1429,7 @@ async function renderSettings() {
       '<div class="checks"><button class="btn" id="pw-save">비밀번호 변경</button><button class="btn danger" id="logout-btn">로그아웃</button></div></section>' +
     '<section class="panel"><h3>리프트권 단가 <span class="muted">(네 매장 공통 · 예약 등록 때 자동 계산)</span></h3><div id="price-box"></div></section>' +
     (admin ? '<section class="panel"><h3>직원 관리</h3><div id="staff-box">불러오는 중...</div><button class="btn" id="staff-add">+ 직원 추가</button></section>' : '') +
-    (admin ? '<section class="panel"><h3>안내 문자 <span class="muted">(국가대표·스카이·초이스 · 미입금은 입금 안내, 5만입금은 확정 안내 · Npay 제외)</span></h3><div id="sms-box"></div></section>' : '') +
+    (admin ? '<section class="panel"><h3>안내 문자 <span class="muted">(국가대표·스카이·초이스 · 미입금은 입금 안내, 예약 완료는 확정 안내 · Npay 제외)</span></h3><div id="sms-box"></div></section>' : '') +
     '<section class="panel"><h3>휴지통</h3><button class="btn" data-goto="trash">휴지통 열기</button></section>' +
     '<section class="panel"><h3>공휴일 <span class="muted">(주말 요금 적용, 놀러와 관리자 화면에서 편집)</span></h3><div class="muted">' +
       Object.keys(state.holidays).sort().filter(function (d) { return d >= todayKST(); }).slice(0, 12).map(function (d) { return esc(d + ' ' + state.holidays[d]); }).join(' · ') + '</div></section>' +
