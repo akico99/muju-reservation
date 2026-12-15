@@ -653,7 +653,7 @@ function renderPrintTable(rows, extras) {
       var when = (showDate ? Number(r.visit_date.slice(5, 7)) + '/' + Number(r.visit_date.slice(8, 10)) + ' ' : '') + (r.visit_time || '');
       return '<tr><td>' + esc(when) + '</td>' + (showStore ? '<td>' + esc(store(r.store_id).name) + '</td>' : '') +
         '<td class="wrap">' + esc(r.name) + '</td><td>' + esc(formatPhone(r.phone)) + '</td><td class="wrap">' + esc(lift) + '</td>' +
-        '<td class="wrap">' + esc(lessonText(r)) + '</td><td>' + (depClass(r.deposit_status) === 'unpaid' ? '<b>' + esc(r.deposit_status) + '</b>' : esc(r.deposit_status)) + '</td>' +
+        '<td class="wrap">' + esc(lessonText(r)) + '</td><td class="wrap">' + (depClass(r.deposit_status) === 'unpaid' ? '<b>' + esc(r.deposit_status) + '</b>' : esc(r.deposit_status)) + '</td>' +
         '<td class="wrap">' + esc(memo) + '</td></tr>';
     }).join('') + '</tbody></table>';
 }
