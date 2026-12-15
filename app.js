@@ -266,11 +266,22 @@ async function startApp() {
 }
 
 // 견적 사이트·카톡 알림 링크(#new?...)로 들어오면 값을 채운 새 예약 화면을 연다
-function openPrefillFromHash() {
+// 카톡 "바로 등록" 링크(auto=1)는 확인 없이 바로 저장한다. 같은 홈페이지 글로 이미 등록한 예약이 있으면 그 예약을 연다.
+async function openPrefillFromHash() {
   if (location.hash.indexOf('#new') !== 0) return;
   var params = new URLSearchParams(location.hash.slice(location.hash.indexOf('?') + 1));
   history.replaceState(null, '', location.pathname);
-  openEditor(null, prefillFromParams(params));
+  var prefill = prefillFromParams(params);
+  var autoSave = params.get('auto') === '1' && !!prefill.store_id;
+  if (autoSave && prefill.homepage_url) {
+    var found = await db.from('reservations').select('*').eq('homepage_url', prefill.homepage_url).is('deleted_at', null).limit(1);
+    if (found.error) return fail(found.error);
+    if (found.data.length) {
+      toast('이미 등록된 예약입니다.');
+      return openEditor(found.data[0]);
+    }
+  }
+  openEditor(null, prefill, autoSave);
 }
 window.addEventListener('hashchange', function () { if (state.me) openPrefillFromHash(); });
 
@@ -890,7 +901,7 @@ function lessonRow(l) {
     '<button type="button" class="btn small danger" data-remove-lesson>삭제</button></div>';
 }
 
-async function openEditor(existing, prefill) {
+async function openEditor(existing, prefill, autoSave) {
   var r = existing ? Object.assign({}, existing) : Object.assign({
     store_id: state.storeFilter !== 'all' ? Number(state.storeFilter) : state.allowedIds[0],
     visit_date: state.view === 'day' ? state.from : todayKST(), visit_time: '시간 미정', source: 'staff'
@@ -1196,6 +1207,12 @@ async function openEditor(existing, prefill) {
         }
         toast(store(sid).name + ' ' + name + ' 예약을 등록했습니다.');
         if (date < state.from || date > state.to) { state.from = date; state.to = date; }
+        // 다른 매장 탭을 보고 있었으면 등록한 매장 탭으로 옮겨 바로 보이게 한다
+        if (state.storeFilter !== 'all' && String(state.storeFilter) !== String(sid)) {
+          state.storeFilter = String(sid);
+          localStorage.setItem('storeFilter', state.storeFilter);
+          renderStoreTabs();
+        }
       }
       sheet.close();
       refreshNewCount();
@@ -1223,6 +1240,8 @@ async function openEditor(existing, prefill) {
       refreshNewCount();
     });
   }
+  // 바로 등록: 평소 "등록" 버튼과 같은 계산·중복 확인으로 저장한다. 이름·이용일이 없으면 저장하지 않고 화면에 남는다.
+  if (autoSave) form.requestSubmit();
 }
 
 var FIELD_LABEL = {
