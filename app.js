@@ -108,6 +108,8 @@ function depClass(status) { return DEPOSIT_CLASS[status] || 'unpaid'; }
 function isCancelled(r) { return r.deposit_status === '취소'; }
 // 인원 정보 칸 이름: 리프트권은 lift_3h_adult 같은 칸, 리프트권 미필요는 nolift_adult 칸
 function peopleCol(type, who) { return type === 'none' ? 'nolift_' + who : 'lift_' + type + '_' + who; }
+// 통합권 인원 칸: comb_3h_adult 같은 칸 (lift_3h_adult 전체 인원 중 통합권인 인원)
+function combCol(type, who) { return 'comb_' + type + '_' + who; }
 // [객실 기능 보관] 리조트 객실: '골드1·실버2'
 // function roomCount(r) { return (r.room_silver || 0) + (r.room_gold || 0) + (r.room_royal || 0); }
 // function roomText(r) {
@@ -387,7 +389,10 @@ function reservationLines(r, extras) {
   var lines = [];
   LIFT_TYPES.forEach(function (t) {
     var a = r['lift_' + t[0] + '_adult'] || 0, c = r['lift_' + t[0] + '_child'] || 0;
-    if (a || c) lines.push({ label: t[1] + dayLabel, adult: a, child: c, amount: a * unit[t[0]].adult + c * unit[t[0]].child });
+    // 통합권 인원은 따로 한 줄 ('4시간권(주말) 통합권'), 나머지는 일반 줄
+    var ca = Math.min(a, r[combCol(t[0], 'adult')] || 0), cc = Math.min(c, r[combCol(t[0], 'child')] || 0);
+    if (a - ca || c - cc) lines.push({ label: t[1] + dayLabel, adult: a - ca, child: c - cc, amount: (a - ca) * unit[t[0]].adult + (c - cc) * unit[t[0]].child });
+    if (ca || cc) lines.push({ label: t[1] + dayLabel + ' 통합권', adult: ca, child: cc, amount: ca * unit[t[0]].adult + cc * unit[t[0]].child });
   });
   return lines;
 }
@@ -405,10 +410,9 @@ function cardHtml(r, extras, opts) {
   opts = opts || {};
   var visits = extras.visits[r.store_id + '|' + r.phone_norm] || 0;
   var chips = reservationLines(r, extras).map(function (l) {
-    return '<span class="chip lift">' + esc(l.label) + ' <b>' + esc(peopleText(l.adult, l.child)) + '</b></span>';
+    return '<span class="chip lift' + (/통합권$/.test(l.label) ? ' combined' : '') + '">' + esc(l.label) + ' <b>' + esc(peopleText(l.adult, l.child)) + '</b></span>';
   });
   if (r.nolift_adult || r.nolift_child) chips.push('<span class="chip">리프트권 미필요 <b>' + esc(peopleText(r.nolift_adult, r.nolift_child)) + '</b></span>');
-  if (r.lift_combined) chips.push('<span class="chip combined">통합권</span>');
   if (lessonText(r)) chips.push('<span class="chip lesson">강습 <b>' + esc(lessonText(r)) + '</b></span>');
   // [객실 기능 보관]
   // if (roomCount(r)) chips.push('<span class="chip room">객실 <b>' + esc(roomText(r)) + '</b> <span class="nowrap">' + esc(roomStayText(r)) + '</span>' +
@@ -644,8 +648,7 @@ function renderPrintTable(rows, extras) {
     '<th>이름</th><th>전화</th><th>인원</th><th>강습</th><th>예약상태</th><th>메모</th></tr></thead><tbody>' +
     rows.map(function (r) {
       var lift = reservationLines(r, extras).map(function (l) { return l.label.replace('시간권', 'h') + ' ' + peopleText(l.adult, l.child); })
-        .concat(r.nolift_adult || r.nolift_child ? ['리프트권 미필요 ' + peopleText(r.nolift_adult, r.nolift_child)] : [])
-        .concat(r.lift_combined ? ['통합권'] : []).join(', ');
+        .concat(r.nolift_adult || r.nolift_child ? ['리프트권 미필요 ' + peopleText(r.nolift_adult, r.nolift_child)] : []).join(', ');
       var memo = [r.memo, r.admin_memo].filter(Boolean).join(' / ');
       var when = (showDate ? Number(r.visit_date.slice(5, 7)) + '/' + Number(r.visit_date.slice(8, 10)) + ' ' : '') + (r.visit_time || '');
       return '<tr><td>' + esc(when) + '</td>' + (showStore ? '<td>' + esc(store(r.store_id).name) + '</td>' : '') +
@@ -657,7 +660,7 @@ function renderPrintTable(rows, extras) {
 
 
 function renderSummary(rows, extras) {
-  var byLabel = {}, lessonKinds = {}, deposit = {}, nolift = { adult: 0, child: 0 }, combined = 0;
+  var byLabel = {}, lessonKinds = {}, deposit = {}, nolift = { adult: 0, child: 0 };
   rows.forEach(function (r) {
     deposit[r.deposit_status] = (deposit[r.deposit_status] || 0) + 1;
     if (isCancelled(r)) return;   // 취소 건은 인원 합계에서 뺀다
@@ -667,7 +670,6 @@ function renderSummary(rows, extras) {
     });
     nolift.adult += r.nolift_adult || 0;
     nolift.child += r.nolift_child || 0;
-    if (r.lift_combined) combined += 1;
     // [객실 기능 보관] 객실 수·금액·객실 미입금 합계
     // if (roomCount(r)) { rooms += roomCount(r); roomTotal += r.room_price || 0; if (!r.room_paid) roomUnpaid += 1; }
     var teams = nolLessons(r);
@@ -690,7 +692,7 @@ function renderSummary(rows, extras) {
   $('#day-summary').innerHTML = rows.length ? '<section class="summary"><h2>요약 · 예약 ' + rows.filter(function (r) { return !isCancelled(r); }).length + '건' + (deposit['취소'] ? ' (취소 ' + deposit['취소'] + '건 제외)' : '') + '</h2>' +
     (labels.length ? '<table><thead><tr><th>권종</th><th>대인</th><th>소인</th></tr></thead><tbody>' + body +
       '</tbody><tfoot><tr><td>합계</td><td class="num">' + sumAdult + '</td><td class="num">' + sumChild + '</td></tr></tfoot></table>' : '') +
-    '<div class="summary-extra">' + (combined ? '<span>통합권 ' + combined + '건</span>' : '') + '<span>강습 ' + (Object.keys(lessonKinds).length ? Object.keys(lessonKinds).sort().map(function (k) {
+    '<div class="summary-extra"><span>강습 ' + (Object.keys(lessonKinds).length ? Object.keys(lessonKinds).sort().map(function (k) {
       return '<b>' + esc(k) + '</b> ' + lessonKinds[k].teams + '팀' + (lessonKinds[k].people ? '·' + lessonKinds[k].people + '명' : ''); }).join(' / ') : '없음') + '</span>' +
       // [객실 기능 보관]
       // (rooms ? '<span>객실 ' + rooms + '실' + (roomTotal ? ' ' + won(roomTotal) + '원' : '') + (roomUnpaid ? ' · <b class="room-pay unpaid">객실 미입금 ' + roomUnpaid + '건</b>' : '') + '</span>' : '') +
@@ -915,10 +917,14 @@ function prefillFromParams(p) {
     row['lift_' + t[0] + '_adult'] = Number(p.get('l' + n + 'a')) || 0;
     row['lift_' + t[0] + '_child'] = Number(p.get('l' + n + 'c')) || 0;
   });
-  // 리프트권 미필요 인원(nla, nlc)과 통합권(combined=1)
+  // 리프트권 미필요 인원(nla, nlc)과 통합권 인원(c3a, c3c … c6c, l3a 등 전체 인원 중 통합권인 인원)
   row.nolift_adult = Number(p.get('nla')) || 0;
   row.nolift_child = Number(p.get('nlc')) || 0;
-  row.lift_combined = p.get('combined') === '1';
+  LIFT_TYPES.forEach(function (t) {
+    var n = t[0].charAt(0);
+    row[combCol(t[0], 'adult')] = Math.min(row['lift_' + t[0] + '_adult'], Number(p.get('c' + n + 'a')) || 0);
+    row[combCol(t[0], 'child')] = Math.min(row['lift_' + t[0] + '_child'], Number(p.get('c' + n + 'c')) || 0);
+  });
   // lessons=오전스키:2,오후보드:1 (팀별 인원) 또는 lesson=오전스키
   // [객실 기능 보관] rooms=gold:1,silver:2 & room_date=YYYY-MM-DD & nights=2
   // (p.get('rooms') || '').split(',').forEach(function (part) {
@@ -939,21 +945,27 @@ function stepper(attrs, value) {
     '<input type="number" min="0" inputmode="numeric" ' + attrs + ' value="' + (value || 0) + '">' +
     '<button type="button" data-step="1" aria-label="더하기">+</button></span>';
 }
-// 인원 정보 한 줄: 권종(리프트권 미필요 포함) · 대인 · 소인
+// 인원 정보 한 줄: 권종(리프트권 미필요 포함) · 대인 · 소인 · 통합권 (리프트권 미필요 줄에는 통합권을 숨긴다)
 function peopleRowHtml(p) {
-  return '<div class="people-row"><select data-p="type" aria-label="권종">' + PEOPLE_TYPES.map(function (t) {
+  return '<div class="people-row' + (p.type === 'none' ? ' is-none' : '') + '"><select data-p="type" aria-label="권종">' + PEOPLE_TYPES.map(function (t) {
       return '<option value="' + t[0] + '"' + (t[0] === p.type ? ' selected' : '') + '>' + t[1] + '</option>';
     }).join('') + '</select>' +
     '<button type="button" class="btn small danger" data-remove-people>삭제</button>' +
     '<div class="people-counts"><label>대인 ' + stepper('data-p="adult"', p.adult) + '</label>' +
-    '<label>소인 ' + stepper('data-p="child"', p.child) + '</label></div></div>';
+    '<label>소인 ' + stepper('data-p="child"', p.child) + '</label>' +
+    '<label class="people-comb"><input type="checkbox" data-p="comb"' + (p.comb ? ' checked' : '') + '> 통합권</label></div></div>';
 }
-// 저장된 인원을 권종별 줄로. 아무 인원도 없으면 빈 줄 하나
+// 저장된 인원을 줄로: 권종마다 일반 인원 한 줄, 통합권 인원 한 줄. 아무 인원도 없으면 빈 줄 하나
 function peopleRows(r) {
-  var rows = PEOPLE_TYPES.map(function (t) {
-    return { type: t[0], adult: r[peopleCol(t[0], 'adult')] || 0, child: r[peopleCol(t[0], 'child')] || 0 };
-  }).filter(function (p) { return p.adult || p.child; });
-  return rows.length ? rows : [{ type: PEOPLE_TYPES[0][0], adult: 0, child: 0 }];
+  var rows = [];
+  PEOPLE_TYPES.forEach(function (t) {
+    var a = r[peopleCol(t[0], 'adult')] || 0, c = r[peopleCol(t[0], 'child')] || 0;
+    var ca = t[0] === 'none' ? 0 : Math.min(a, r[combCol(t[0], 'adult')] || 0);
+    var cc = t[0] === 'none' ? 0 : Math.min(c, r[combCol(t[0], 'child')] || 0);
+    if (a - ca || c - cc) rows.push({ type: t[0], adult: a - ca, child: c - cc, comb: false });
+    if (ca || cc) rows.push({ type: t[0], adult: ca, child: cc, comb: true });
+  });
+  return rows.length ? rows : [{ type: PEOPLE_TYPES[0][0], adult: 0, child: 0, comb: false }];
 }
 function timeOptions(selected) {
   var list = ['시간 미정'];
@@ -1013,8 +1025,7 @@ async function openEditor(existing, prefill, autoSave) {
           return esc(it.ticket_type) + ' 대' + (it.adult_count || 0) + '×' + won(it.adult_price) + ' 소' + (it.child_count || 0) + '×' + won(it.child_price);
         }).join(' / ') + '<br>인원을 바꾸면 지금 단가로 다시 계산합니다.</div>' : '') +
         '<div id="people-rows">' + peopleRows(r).map(peopleRowHtml).join('') + '</div>' +
-        '<div class="people-actions"><button type="button" class="btn" id="people-add">+ 추가</button>' +
-          '<label><input type="checkbox" name="lift_combined"' + (r.lift_combined ? ' checked' : '') + '> 통합권</label></div>' +
+        '<div class="people-actions"><button type="button" class="btn" id="people-add">+ 추가</button></div>' +
       '</section>' +
       '<section class="panel"><h3>강습 <span class="muted">눌러서 팀 추가 · 팀당 최대 5명</span></h3>' +
         '<div class="lesson-quick">' + NOL_LESSON_SLOTS.map(function (s) {
@@ -1058,14 +1069,21 @@ async function openEditor(existing, prefill, autoSave) {
   function field(name) { return form.elements[name]; }
   function num(name) { return Math.max(0, Number(field(name) && field(name).value) || 0); }
   function currentStore() { return Number(field('store_id').value); }
-  // 인원 정보 줄들을 권종별로 더한다 (같은 권종 줄이 여러 개면 합침)
+  // 인원 정보 줄들을 권종별로 더한다 (같은 권종 줄이 여러 개면 합침). 통합권에 체크한 줄은 통합권 인원에도 더한다
   function readPeople() {
     var out = {};
     PEOPLE_TYPES.forEach(function (t) { out[peopleCol(t[0], 'adult')] = 0; out[peopleCol(t[0], 'child')] = 0; });
+    LIFT_TYPES.forEach(function (t) { out[combCol(t[0], 'adult')] = 0; out[combCol(t[0], 'child')] = 0; });
     $all('.people-row', sheet).forEach(function (div) {
       var type = $('[data-p=type]', div).value;
-      out[peopleCol(type, 'adult')] += Math.max(0, Number($('[data-p=adult]', div).value) || 0);
-      out[peopleCol(type, 'child')] += Math.max(0, Number($('[data-p=child]', div).value) || 0);
+      var a = Math.max(0, Number($('[data-p=adult]', div).value) || 0);
+      var c = Math.max(0, Number($('[data-p=child]', div).value) || 0);
+      out[peopleCol(type, 'adult')] += a;
+      out[peopleCol(type, 'child')] += c;
+      if (type !== 'none' && $('[data-p=comb]', div).checked) {
+        out[combCol(type, 'adult')] += a;
+        out[combCol(type, 'child')] += c;
+      }
     });
     return out;
   }
@@ -1152,6 +1170,12 @@ async function openEditor(existing, prefill, autoSave) {
   });
   form.addEventListener('input', function (e) {
     if (e.target.closest('#people-rows')) liftDirty = true;
+    // 리프트권 미필요로 바꾸면 그 줄의 통합권은 숨기고 끈다
+    if (e.target.matches('[data-p=type]')) {
+      var peopleRow = e.target.closest('.people-row');
+      peopleRow.classList.toggle('is-none', e.target.value === 'none');
+      if (e.target.value === 'none') $('[data-p=comb]', peopleRow).checked = false;
+    }
     if (e.target.name === 'deposit_status') syncNotice();
     // [객실 기능 보관]
     // if (e.target.name === 'room_price') roomPriceDirty = e.target.value !== '';
@@ -1232,12 +1256,13 @@ async function openEditor(existing, prefill, autoSave) {
       store_id: sid, name: name, phone: formatPhone(field('phone').value.trim()), visit_date: date,
       visit_time: field('visit_time').value === '시간 미정' ? '' : field('visit_time').value,
       deposit_status: field('deposit_status').value,
-      lift_combined: field('lift_combined').checked,
       memo: field('memo').value.trim() || null, admin_memo: field('admin_memo').value.trim() || null,
       adjust_price: price.adjust, base_price: price.base, total_price: price.base + price.adjust
     };
     // 렌탈 인원은 화면에서 뺐다. 저장 내용에 넣지 않으므로 예전 예약의 렌탈 기록은 그대로 남는다.
     Object.assign(row, readPeople());
+    // 통합권이 하나라도 있는지 (예전 화면과 목록 표시용)
+    row.lift_combined = LIFT_TYPES.some(function (t) { return row[combCol(t[0], 'adult')] + row[combCol(t[0], 'child')] > 0; });
     if (!price.keepLegacy) row.lift_prices = price.unit;
     // 강습: 새 예약이거나 강습을 손댔을 때만 저장 (예전 기록을 그대로 열고 저장하면 바꾸지 않음)
     var lessons = $all('#lessons .lesson-row', sheet).map(function (div) {
@@ -1340,6 +1365,8 @@ var FIELD_LABEL = {
   name: '이름', phone: '전화', visit_date: '이용일', visit_time: '도착시간', deposit_status: '예약상태', memo: '요청사항', admin_memo: '직원 메모',
   lift_3h_adult: '3시간 대인', lift_3h_child: '3시간 소인', lift_4h_adult: '4시간 대인', lift_4h_child: '4시간 소인', lift_6h_adult: '6시간 대인', lift_6h_child: '6시간 소인',
   nolift_adult: '리프트권 미필요 대인', nolift_child: '리프트권 미필요 소인', lift_combined: '통합권',
+  comb_3h_adult: '3시간 통합권 대인', comb_3h_child: '3시간 통합권 소인', comb_4h_adult: '4시간 통합권 대인', comb_4h_child: '4시간 통합권 소인',
+  comb_6h_adult: '6시간 통합권 대인', comb_6h_child: '6시간 통합권 소인',
   equip_normal: '장비', cloth_normal: '의류', equip_premium: '프리미엄 장비', cloth_premium: '프리미엄 의류', helmet_count: '헬멧', goggle_count: '고글', visor_count: '바이저',
   lesson: '강습', lessons: '강습', lesson_paid: '강습료 입금', total_price: '합계', adjust_price: '증감', checked_at: '확인', deleted_at: '휴지통',
   room_silver: '실버 객실', room_gold: '골드 객실', room_royal: '로얄 객실', room_check_in: '숙박 시작일', room_nights: '숙박 박수', room_price: '객실 금액', room_paid: '객실료 입금'
