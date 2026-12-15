@@ -95,6 +95,10 @@ function storeTag(id) {
   return '<span class="tag store" style="--store:' + esc(s.color) + '">' + esc(s.name) + '</span>';
 }
 function isNolleowa(storeId) { return Number(storeId) === NOLLEOWA_STORE_ID; }
+// 국가대표·스카이·초이스 중 문자 발신번호가 설정된 매장 (미입금 → 입금 안내, 5만입금 → 확정 안내 문자)
+function storeSmsOn(storeId) { return !isNolleowa(storeId) && !!store(storeId).sms_sender; }
+// 이 상태로 바뀌면 확정 안내 문자가 나가는가 (스카이는 예약금이 없어 '예약 완료'도 확정)
+function storeConfirmStatus(storeId, status) { return status === '5만입금' || (Number(storeId) === 2 && status === '예약 완료'); }
 // 입금상태별 색: 미입금 빨강, 5만입금 주황, 부분입금 노랑, 입금 초록, Npay 네이버 초록, 취소 회색
 var DEPOSIT_CLASS = {
   '미입금': 'unpaid', '예약 신청(미입금)': 'unpaid',
@@ -489,12 +493,15 @@ function bindCards(container, rows) {
   });
 }
 
-// 놀러와 예약은 예약상태를 바꾸면 고객에게 알림톡이 자동으로 나간다
+// 놀러와 예약은 예약상태를 바꾸면 고객에게 안내가 자동으로 나간다. 문자가 켜진 매장은 5만입금으로 바꾸면 확정 안내 문자가 나간다
 // 취소는 모든 매장에서 휴지통으로 옮겨진다 (휴지통에서 복원 가능, 취소 기록은 자동 삭제되지 않음)
 async function confirmStatusChange(storeId, before, after) {
   if (before === after) return true;
   var nol = isNolleowa(storeId);
   if (nol && after === '예약 완료') return confirm('저장하면 고객에게 예약 확정 안내(알림톡)가 나갑니다. 바꿀까요?');
+  if (storeSmsOn(storeId) && storeConfirmStatus(storeId, after) && !storeConfirmStatus(storeId, before)) {
+    return confirm('저장하면 고객에게 예약 확정 안내 문자가 나갑니다. 바꿀까요?');
+  }
   if (after === '취소') return confirm((nol ? '저장하면 고객에게 취소 안내(알림톡)가 나가고, ' : '') + '예약은 휴지통으로 옮겨집니다. 취소할까요?');
   return true;
 }
@@ -1053,7 +1060,7 @@ async function openEditor(existing, prefill, autoSave) {
       '<section class="panel">' +
         '<label>고객 요청사항<textarea name="memo">' + esc(r.memo || '') + '</textarea></label>' +
         '<label>직원 메모<textarea name="admin_memo">' + esc(r.admin_memo || '') + '</textarea></label>' +
-        (!existing ? '<div class="checks" id="notify-row"><label><input type="checkbox" name="send_notice" checked> 고객에게 접수 안내 보내기 (놀러와 알림톡)</label></div>' : '') +
+        (!existing ? '<div class="checks" id="notify-row"><label><input type="checkbox" name="send_notice" checked> 고객에게 안내 문자 보내기</label></div>' : '') +
       '</section>' +
       (existing ? '<section class="panel" id="extra-panel"><h3>기록</h3><div class="history" id="history">불러오는 중...</div></section>' : '') +
     '</div>' +
@@ -1096,18 +1103,22 @@ async function openEditor(existing, prefill, autoSave) {
     var nol = isNolleowa(sid);
     sheet.classList.toggle('is-nol', nol);
     var notifyRow = $('#notify-row', sheet);
-    if (notifyRow) notifyRow.hidden = !nol;
+    if (notifyRow) notifyRow.hidden = !(nol || storeSmsOn(sid));
     syncNotice();
     syncPrice();
   }
   function syncNotice() {
     field('deposit_status').className = 'dep ' + depClass(field('deposit_status').value);
     var box = $('#nol-notice', sheet);
-    if (!isNolleowa(currentStore())) { box.hidden = true; return; }
     var next = field('deposit_status').value;
     var msg = '';
-    if (existing && next !== existing.deposit_status && next === '예약 완료') msg = '저장하면 고객에게 예약 확정 안내(알림톡)가 나갑니다.';
-    if (existing && next !== existing.deposit_status && next === '취소') msg = '저장하면 고객에게 취소 안내(알림톡)가 나갑니다.';
+    var sid = currentStore();
+    if (isNolleowa(sid)) {
+      if (existing && next !== existing.deposit_status && next === '예약 완료') msg = '저장하면 고객에게 예약 확정 안내(알림톡)가 나갑니다.';
+      if (existing && next !== existing.deposit_status && next === '취소') msg = '저장하면 고객에게 취소 안내(알림톡)가 나갑니다.';
+    } else if (storeSmsOn(sid) && existing && storeConfirmStatus(sid, next) && !storeConfirmStatus(sid, existing.deposit_status)) {
+      msg = '저장하면 고객에게 예약 확정 안내 문자가 나갑니다.';
+    }
     box.textContent = msg;
     box.hidden = !msg;
   }
@@ -1304,7 +1315,7 @@ async function openEditor(existing, prefill, autoSave) {
         // 카톡 바로 등록은 직원 확인 전이라 새 접수로 남긴다
         row.checked_at = autoSave ? null : new Date().toISOString();
         row.checked_by = autoSave ? null : state.me.name;
-        var silent = isNolleowa(sid) && !field('send_notice').checked;
+        var silent = (isNolleowa(sid) || storeSmsOn(sid)) && !field('send_notice').checked;
         if (cancelled) {
           // 처음부터 취소로 등록하면 바로 휴지통에 넣는다 (고객 알림 없음)
           row.deleted_at = new Date().toISOString();
@@ -1375,10 +1386,10 @@ var LOG_HIDDEN = ['phone_norm', 'base_price', 'lift_prices', 'checked_by', 'stat
 
 async function loadHistory(r, sheet) {
   var jobs = [db.from('reservation_logs').select('*').eq('reservation_id', r.id).order('created_at', { ascending: false }).limit(50)];
-  if (isNolleowa(r.store_id)) jobs.push(db.from('reservation_notifications').select('kind,status,error,updated_at').eq('reservation_id', r.id));
+  if (isNolleowa(r.store_id) || storeSmsOn(r.store_id)) jobs.push(db.from('reservation_notifications').select('kind,status,error,updated_at').eq('reservation_id', r.id));
   var results = await Promise.all(jobs);
   var logs = results[0].data || [];
-  var KIND = { received: '접수 안내', deposit_request: '입금 요청', confirmed: '확정 안내', cancelled: '취소 안내' };
+  var KIND = { received: isNolleowa(r.store_id) ? '접수 안내' : '입금 안내', deposit_request: '입금 요청', confirmed: '확정 안내', cancelled: '취소 안내' };
   var STATUS = { pending: '발송 대기', sending: '발송 중', sent: '발송 완료', failed: '발송 실패', skipped: '보내지 않음' };
   var notices = (results[1] && results[1].data || []).map(function (n) {
     return '<div>' + esc(KIND[n.kind] || n.kind) + ': <b>' + esc(STATUS[n.status] || n.status) + '</b> <span class="muted">' + esc(new Date(n.updated_at).toLocaleString('ko-KR')) + '</span>' + (n.error ? ' ' + esc(n.error) : '') + '</div>';
@@ -1409,6 +1420,7 @@ async function renderSettings() {
       '<div class="checks"><button class="btn" id="pw-save">비밀번호 변경</button><button class="btn danger" id="logout-btn">로그아웃</button></div></section>' +
     '<section class="panel"><h3>리프트권 단가 <span class="muted">(네 매장 공통 · 예약 등록 때 자동 계산)</span></h3><div id="price-box"></div></section>' +
     (admin ? '<section class="panel"><h3>직원 관리</h3><div id="staff-box">불러오는 중...</div><button class="btn" id="staff-add">+ 직원 추가</button></section>' : '') +
+    (admin ? '<section class="panel"><h3>안내 문자 <span class="muted">(국가대표·스카이·초이스 · 미입금은 입금 안내, 5만입금은 확정 안내 · Npay 제외)</span></h3><div id="sms-box"></div></section>' : '') +
     '<section class="panel"><h3>휴지통</h3><button class="btn" data-goto="trash">휴지통 열기</button></section>' +
     '<section class="panel"><h3>공휴일 <span class="muted">(주말 요금 적용, 놀러와 관리자 화면에서 편집)</span></h3><div class="muted">' +
       Object.keys(state.holidays).sort().filter(function (d) { return d >= todayKST(); }).slice(0, 12).map(function (d) { return esc(d + ' ' + state.holidays[d]); }).join(' · ') + '</div></section>' +
@@ -1428,7 +1440,40 @@ async function renderSettings() {
   if (admin) {
     $('#staff-add').addEventListener('click', function () { openStaff(null); });
     renderStaffList();
+    renderStoreSms();
   }
+}
+
+// 매장별 안내 문자 설정. 발신번호는 솔라피에 등록된 번호만 쓸 수 있고, 비워 두면 그 매장은 문자를 보내지 않는다.
+// 입금 계좌를 비워 두면 미입금 안내는 보내지 않고 확정 안내만 보낸다.
+function renderStoreSms() {
+  var box = $('#sms-box');
+  box.innerHTML = '<p class="muted">발신번호는 솔라피에 등록한 번호만 넣으세요. 비워 두면 그 매장은 문자를 보내지 않습니다. 입금 계좌가 비어 있으면 미입금 안내는 보내지 않습니다.</p>' +
+    [1, 2, 3].map(function (id) {
+      var s = store(id);
+      return '<form class="sms-store" data-store="' + id + '"><h4>' + esc(s.name) + ' <span class="tag ' + (s.sms_sender ? 'on' : '') + '">' + (s.sms_sender ? '문자 켜짐' : '문자 꺼짐') + '</span></h4>' +
+        '<div class="grid2"><label>발신번호<input name="sender" inputmode="tel" value="' + esc(formatPhone(s.sms_sender || '')) + '" placeholder="솔라피 등록 후 입력"></label>' +
+        '<label>문의 번호<input name="contact" value="' + esc(s.sms_contact || '') + '"></label></div>' +
+        '<label>입금 계좌 (줄바꿈 가능)<textarea name="account" rows="2">' + esc(s.sms_account || '') + '</textarea></label>' +
+        '<label>매장 위치<input name="address" value="' + esc(s.sms_address || '') + '"></label>' +
+        '<button class="btn" type="submit">' + esc(s.name) + ' 저장</button></form>';
+    }).join('');
+  $all('.sms-store', box).forEach(function (f) {
+    f.addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var id = Number(f.dataset.store);
+      var args = { p_store: id, p_sender: digits(f.sender.value), p_account: f.account.value, p_address: f.address.value, p_contact: f.contact.value };
+      var res = await db.rpc('admin_save_store_sms', args);
+      if (res.error) return fail(res.error);
+      var s = state.storeById[id];
+      s.sms_sender = args.p_sender || null;
+      s.sms_account = args.p_account.trim() || null;
+      s.sms_address = args.p_address.trim() || null;
+      s.sms_contact = args.p_contact.trim() || null;
+      toast(s.name + ' 안내 문자 설정을 저장했습니다.');
+      renderStoreSms();
+    });
+  });
 }
 
 // 리프트권 단가는 네 매장이 같다. 표 하나로 보여 주고 저장하면 모든 매장에 같은 값을 넣는다.

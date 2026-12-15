@@ -222,6 +222,10 @@ label > .stepper { align-self: flex-start; }
 .people-counts { grid-column: 1 / -1; display: flex; gap: 14px; flex-wrap: wrap; }
 .people-counts label { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); font-size: 16px; }
 .people-counts .people-comb { font-weight: 700; color: #4b2a99; }
+.sms-store { display: grid; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+.sms-store h4 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+.sms-store .tag.on { background: #1f8a3b; color: #fff; }
+.sms-store .btn { justify-self: start; }
 .people-comb input { width: 20px; height: 20px; min-height: 0; }
 .people-row.is-none .people-comb { display: none; }
 @media (min-width: 761px) {
