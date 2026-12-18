@@ -36,6 +36,8 @@ var state = {
   holidays: {},
   searchText: '',
   statusFilter: 'all',
+  listQuery: '',      // 날짜별 목록 안 검색어 (이름·전화번호·메모)
+  selected: {},       // 날짜별 목록에서 체크한 예약 id
   realtime: null
 };
 
@@ -95,24 +97,32 @@ function storeTag(id) {
   return '<span class="tag store" style="--store:' + esc(s.color) + '">' + esc(s.name) + '</span>';
 }
 function isNolleowa(storeId) { return Number(storeId) === NOLLEOWA_STORE_ID; }
-// 국가대표·스카이·초이스 중 문자 발신번호가 설정된 매장 (미입금 → 입금 안내, 예약 완료 → 확정 안내 문자)
+// 국가대표·스카이·초이스 중 문자 발신번호가 설정된 매장 (미입금으로 등록 → 입금 안내, 미입금 → 예약 완료 등으로 변경 → 예약 완료 안내)
 function storeSmsOn(storeId) { return !isNolleowa(storeId) && !!store(storeId).sms_sender; }
-// 이 상태로 바뀌면 확정 안내 문자가 나가는가 (세 매장 모두 '예약 완료'. 예전 '5만입금'은 DB에서 '예약 완료'로 바뀐다)
-function storeConfirmStatus(storeId, status) { return status === '예약 완료' || status === '5만입금'; }
-// 입금상태별 색: 미입금 빨강, 예약 완료(세 매장) 주황, 부분입금 노랑, 입금 초록, Npay 네이버 초록, 취소 회색
+// 미입금에서 이 상태로 바뀌면 예약 완료 안내 문자가 나간다
+var CONFIRM_FROM_UNPAID = ['예약 완료', '부분입금', '입금', 'Npay'];
+// 이 상태 변경으로 예약 완료 안내 문자가 나가는가. 스카이는 예약금이 없어 '예약 완료'로 등록·변경할 때도 나간다 (before가 없으면 새 등록)
+function sendsConfirmSms(storeId, before, after) {
+  if (Number(storeId) === 2 && after === '예약 완료' && before !== '예약 완료') return true;
+  return before === '미입금' && CONFIRM_FROM_UNPAID.indexOf(after) >= 0;
+}
+// 선택 문자 요금 (솔라피 건당, 부가세 별도). 90바이트까지 단문(SMS), 넘으면 장문(LMS)
+var SMS_PRICE = { SMS: 18, LMS: 45 };
+function smsBytes(text) {
+  var n = 0;
+  for (var i = 0; i < text.length; i += 1) n += text.charCodeAt(i) <= 0x7f ? 1 : 2;
+  return n;
+}
+// 예약상태별 색: 미입금 빨강, 부분입금 노랑, 입금·예약 완료 초록, Npay 네이버 초록, 취소 회색
 var DEPOSIT_CLASS = {
   '미입금': 'unpaid', '예약 신청(미입금)': 'unpaid',
-  '5만입금': 'deposit', '예약 완료(미입금)': 'deposit',
+  '예약 완료(미입금)': 'deposit',
   '부분입금': 'partial',
   '입금': 'paid', '예약 완료': 'paid',
   'Npay': 'npay',
   '취소': 'cancel'
 };
-// 세 매장의 '예약 완료'는 예약금만 받은 상태라 주황, 놀러와 '예약 완료'는 초록
-function depClass(status, storeId) {
-  if (status === '예약 완료' && storeId != null && !isNolleowa(storeId)) return 'deposit';
-  return DEPOSIT_CLASS[status] || 'unpaid';
-}
+function depClass(status) { return DEPOSIT_CLASS[status] || 'unpaid'; }
 function isCancelled(r) { return r.deposit_status === '취소'; }
 // 인원 정보 칸 이름: 리프트권은 lift_3h_adult 같은 칸, 리프트권 미필요는 nolift_adult 칸
 function peopleCol(type, who) { return type === 'none' ? 'nolift_' + who : 'lift_' + type + '_' + who; }
@@ -276,20 +286,18 @@ async function startApp() {
   $('#app').hidden = false;
   renderStoreTabs();
   startRealtime();
-  refreshNewCount();
   setView('day');
   openPrefillFromHash();
 }
 
-// 견적 사이트·카톡 알림 링크(#new?...)로 들어오면 값을 채운 새 예약 화면을 연다
-// 카톡 "바로 등록" 링크(auto=1)는 확인 없이 바로 저장한다. 같은 홈페이지 글로 이미 등록한 예약이 있으면 그 예약을 연다.
+// 견적 사이트·카톡 알림(홈페이지 예약글) 링크(#new?...)로 들어오면 값을 채운 예약 등록 화면을 연다. 직원이 확인하고 저장한다.
+// 같은 홈페이지 글로 이미 등록한 예약이 있으면 그 예약을 연다. (예전 카톡 링크에 붙은 auto=1은 쓰지 않는다)
 async function openPrefillFromHash() {
   if (location.hash.indexOf('#new') !== 0) return;
   var params = new URLSearchParams(location.hash.slice(location.hash.indexOf('?') + 1));
   history.replaceState(null, '', location.pathname);
   var prefill = prefillFromParams(params);
-  var autoSave = params.get('auto') === '1' && !!prefill.store_id;
-  if (autoSave && prefill.homepage_url) {
+  if (prefill.homepage_url) {
     var found = await db.from('reservations').select('*').eq('homepage_url', prefill.homepage_url).is('deleted_at', null).limit(1);
     if (found.error) return fail(found.error);
     if (found.data.length) {
@@ -297,7 +305,7 @@ async function openPrefillFromHash() {
       return openEditor(found.data[0]);
     }
   }
-  openEditor(null, prefill, autoSave);
+  openEditor(null, prefill);
 }
 window.addEventListener('hashchange', function () { if (state.me) openPrefillFromHash(); });
 
@@ -316,7 +324,6 @@ function renderStoreTabs() {
       state.storeFilter = b.dataset.store;
       localStorage.setItem('storeFilter', state.storeFilter);
       renderStoreTabs();
-      refreshNewCount();
       render();
     });
   });
@@ -332,41 +339,26 @@ $('#add-btn').addEventListener('click', openNewReservation);
 $('#add-btn-m').addEventListener('click', openNewReservation);
 
 function render() {
-  var views = { day: renderDay, new: renderNew, search: renderSearch, trash: renderTrash, settings: renderSettings };
+  var views = { day: renderDay, search: renderSearch, trash: renderTrash, settings: renderSettings };
   return (views[state.view] || renderDay)().catch(fail);
 }
 
 // ---------- 실시간 ----------
+// 다른 직원이 등록하거나 고친 예약이 바로 보이게 다시 그린다
 function startRealtime() {
   if (state.realtime) return;
   state.realtime = db.channel('reservations-live')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'reservations' }, function (payload) {
       var row = payload.new || {};
       if (payload.eventType === 'INSERT' && row.created_by !== (state.me && state.me.name)) {
-        if (!row.checked_at) {
-          toast('새 접수: ' + store(row.store_id).name + ' ' + (row.name || '') + ' (' + (row.visit_date || '') + ')');
-        } else if (isNolleowa(row.store_id) && row.source === 'homepage') {
-          // 놀러와 홈페이지 신청은 새 접수를 거치지 않고 바로 등록되므로 관리자에게 따로 알린다
-          toast('놀러와 새 예약: ' + (row.name || '') + ' (' + (row.visit_date || '') + ')');
-        }
+        toast('새 예약: ' + store(row.store_id).name + ' ' + (row.name || '') + ' (' + (row.visit_date || '') + ')');
       }
       clearTimeout(startRealtime.timer);
       startRealtime.timer = setTimeout(function () {
-        refreshNewCount();
         if (!$('#sheet').open && state.view !== 'settings') render();
       }, 800);
     })
     .subscribe();
-}
-
-async function refreshNewCount() {
-  var res = await db.from('reservations').select('id', { count: 'exact', head: true })
-    .is('checked_at', null).is('deleted_at', null).in('store_id', storeIdsForQuery());
-  var n = res.count || 0;
-  ['#new-count', '#new-count-m'].forEach(function (sel) {
-    $(sel).hidden = !n;
-    $(sel).textContent = n;
-  });
 }
 
 // ---------- 예약 목록 공통 ----------
@@ -418,7 +410,8 @@ function dateLabel(date) {
   return Number(date.slice(5, 7)) + '월 ' + Number(date.slice(8, 10)) + '일 (' + info.dow + ')';
 }
 
-// 예약 한 건: 시간 | 고객 | 인원·강습 | 예약상태 를 칸으로 나눠 보여 준다
+// 예약 한 건: 시간 | 고객 | 인원·강습 | 예약상태 를 칸으로 나눠 보여 준다. 인원은 리프트권마다 한 줄.
+// opts.selectable: 맨 앞에 선택 체크박스 (날짜별 목록)
 function cardHtml(r, extras, opts) {
   opts = opts || {};
   var visits = extras.visits[r.store_id + '|' + r.phone_norm] || 0;
@@ -435,15 +428,15 @@ function cardHtml(r, extras, opts) {
   var memo = (r.memo ? '<div><span class="memo-label">요청</span>' + esc(r.memo) + '</div>' : '') +
              (r.admin_memo ? '<div><span class="memo-label">메모</span>' + esc(r.admin_memo) + '</div>' : '');
   var tags = (state.storeFilter === 'all' || opts.showStore ? storeTag(r.store_id) : '') +
-    (r.checked_at ? '' : '<span class="tag new">새 접수</span>') +
     (SOURCE_LABEL[r.source] && r.source !== 'legacy' ? '<span class="tag src">' + SOURCE_LABEL[r.source] + '</span>' : '') +
     (isNolleowa(r.store_id) && r.reservation_no ? '<span class="tag">#' + String(r.reservation_no).padStart(4, '0') + '</span>' : '');
   var actions = (r.phone ? '<a class="btn small phone-only" href="tel:' + esc(digits(r.phone)) + '">전화</a><a class="btn small phone-only" href="sms:' + esc(digits(r.phone)) + '">문자</a>' : '') +
     (opts.trash ? '<button class="btn small" data-action="restore">복원</button><button class="btn small danger" data-action="purge">완전 삭제</button>' : '') +
-    (!opts.trash && !r.checked_at ? '<button class="btn small" data-action="check">확인</button>' : '') +
     (opts.showCreated ? '<span class="muted small-text">' + esc(timeAgo(r.created_at)) + ' 접수</span>' : '');
-  return '<article class="res' + (r.checked_at ? '' : ' unchecked') + (isCancelled(r) ? ' cancelled' : '') + '" style="--store:' + esc(store(r.store_id).color) + '" data-id="' + esc(r.id) + '">' +
-    '<div class="res-time">' + (opts.showDate ? '<span class="res-date">' + esc(dateLabel(r.visit_date)) + '</span>' : '') + esc(r.visit_time || '미정') + '</div>' +
+  var check = opts.selectable ? '<label class="res-check"><input type="checkbox" data-select aria-label="' + esc(r.name) + ' 선택"' + (state.selected[r.id] ? ' checked' : '') + '></label>' : '';
+  return '<article class="res' + (isCancelled(r) ? ' cancelled' : '') + (opts.selectable ? ' selectable' : '') + (state.selected[r.id] ? ' is-selected' : '') +
+    '" style="--store:' + esc(store(r.store_id).color) + '" data-id="' + esc(r.id) + '">' +
+    '<div class="res-time">' + check + '<span>' + (opts.showDate ? '<span class="res-date">' + esc(dateLabel(r.visit_date)) + '</span>' : '') + esc(r.visit_time || '미정') + '</span></div>' +
     '<div class="res-who">' +
       '<div class="res-name-line"><span class="loyal ' + loyaltyClass(visits) + '" title="' + esc(loyaltyLabel(visits)) + '"></span>' +
         '<span class="res-name">' + esc(r.name) + '</span>' + tags + '</div>' +
@@ -451,8 +444,8 @@ function cardHtml(r, extras, opts) {
     '</div>' +
     '<div class="res-items">' + (chips.length ? chips.join('') : '<span class="muted">항목 없음</span>') + '</div>' +
     '<div class="res-pay">' +
-      (opts.trash ? '<span class="dep ' + depClass(r.deposit_status, r.store_id) + '">' + esc(r.deposit_status) + '</span>'
-                  : '<select class="dep ' + depClass(r.deposit_status, r.store_id) + '" data-action="deposit" aria-label="예약상태">' + options + '</select>') +
+      (opts.trash ? '<span class="dep ' + depClass(r.deposit_status) + '">' + esc(r.deposit_status) + '</span>'
+                  : '<select class="dep ' + depClass(r.deposit_status) + '" data-action="deposit" aria-label="예약상태">' + options + '</select>') +
     '</div>' +
     (memo ? '<div class="res-memo">' + memo + '</div>' : '') +
     (actions ? '<div class="res-actions">' + actions + '</div>' : '') +
@@ -466,8 +459,15 @@ function bindCards(container, rows) {
   $all('.res', container).forEach(function (card) {
     var r = byId[card.dataset.id];
     card.addEventListener('click', function (e) {
-      if (e.target.closest('select, a, button')) return;
+      if (e.target.closest('select, a, button, label, input')) return;
       openEditor(r, null);
+    });
+    var box = $('input[data-select]', card);
+    if (box) box.addEventListener('change', function () {
+      if (box.checked) state.selected[r.id] = true;
+      else delete state.selected[r.id];
+      card.classList.toggle('is-selected', box.checked);
+      container.dispatchEvent(new Event('res-select'));
     });
     var sel = $('select[data-action=deposit]', card);
     if (sel) sel.addEventListener('change', async function () {
@@ -482,34 +482,32 @@ function bindCards(container, rows) {
         return render();
       }
       r.deposit_status = next;
-      sel.className = 'dep ' + depClass(next, r.store_id);
+      sel.className = 'dep ' + depClass(next);
       toast(r.name + ' · ' + next);
     });
     $all('button[data-action]', card).forEach(function (b) {
       b.addEventListener('click', async function () {
         var action = b.dataset.action, res;
-        if (action === 'check') res = await db.from('reservations').update({ checked_at: new Date().toISOString(), checked_by: state.me.name }).eq('id', r.id);
         if (action === 'restore') res = await db.from('reservations').update({ deleted_at: null }).eq('id', r.id);
         if (action === 'purge') {
           if (!confirm(r.name + ' 예약을 완전히 삭제할까요? 되돌릴 수 없습니다.')) return;
           res = await db.from('reservations').delete().eq('id', r.id);
         }
         if (res && res.error) return fail(res.error);
-        refreshNewCount();
         render();
       });
     });
   });
 }
 
-// 놀러와 예약은 예약상태를 바꾸면 고객에게 안내가 자동으로 나간다. 문자가 켜진 매장은 예약 완료로 바꾸면 확정 안내 문자가 나간다
+// 놀러와 예약은 예약상태를 바꾸면 고객에게 안내가 자동으로 나간다. 문자가 켜진 매장은 미입금 → 예약 완료 등으로 바꾸면 예약 완료 안내 문자가 나간다
 // 취소는 모든 매장에서 휴지통으로 옮겨진다 (휴지통에서 복원 가능, 취소 기록은 자동 삭제되지 않음)
 async function confirmStatusChange(storeId, before, after) {
   if (before === after) return true;
   var nol = isNolleowa(storeId);
   if (nol && after === '예약 완료') return confirm('저장하면 고객에게 예약 확정 안내(알림톡)가 나갑니다. 바꿀까요?');
-  if (storeSmsOn(storeId) && storeConfirmStatus(storeId, after) && !storeConfirmStatus(storeId, before)) {
-    return confirm('저장하면 고객에게 예약 확정 안내 문자가 나갑니다. 바꿀까요?');
+  if (storeSmsOn(storeId) && sendsConfirmSms(storeId, before, after)) {
+    return confirm('저장하면 고객에게 예약 완료 안내 문자가 나갑니다. 바꿀까요?');
   }
   if (after === '취소') return confirm((nol ? '저장하면 고객에게 취소 안내(알림톡)가 나가고, ' : '') + '예약은 휴지통으로 옮겨집니다. 취소할까요?');
   return true;
@@ -554,9 +552,15 @@ async function renderDay() {
       '<div class="legend"><span><i class="loyal high"></i>상 3회+</span><span><i class="loyal mid"></i>중 2회</span><span><i class="loyal low"></i>하 1회</span></div>' +
       '<button class="btn" id="print-btn">인쇄</button>' +
     '</div>' +
-    '<h1 class="print-title">' + esc(single ? dateLabel(from) : dateLabel(from) + ' ~ ' + dateLabel(to)) + ' · ' +
-      esc(state.storeFilter === 'all' ? '전체 매장' : store(state.storeFilter).name) + ' 예약</h1>' +
-    '<div id="day-summary"></div><div id="day-unpaid"></div><div id="day-list"><p class="empty">불러오는 중...</p></div><div id="print-box"></div>';
+    '<div id="day-summary"></div>' +
+    '<div class="list-tools" id="list-tools">' +
+      '<label class="check-all"><input type="checkbox" id="select-all"> 전체 선택</label>' +
+      '<input type="search" id="list-search" placeholder="이름·전화번호·메모 검색" value="' + esc(state.listQuery) + '" autocomplete="off">' +
+      '<span class="spacer"></span>' +
+      '<span class="muted" id="select-count"></span>' +
+      '<button class="btn primary" id="sms-selected" disabled>선택 문자 보내기</button>' +
+    '</div>' +
+    '<div id="day-list"><p class="empty">불러오는 중...</p></div><div id="print-box"></div>';
   $all('[data-shift]', main).forEach(function (b) {
     b.addEventListener('click', function () {
       var span = (daysBetween(from, to) + 1) * Number(b.dataset.shift);
@@ -595,32 +599,72 @@ async function renderDay() {
   var extras = await loadExtras(rows);
   // 불러오는 동안 다른 화면이나 기간으로 바뀌었으면 그리지 않는다
   if (!list.isConnected) return;
-  renderSummary(rows, extras);
-  renderUnpaid(rows);
-  // 예약상태를 고르면 목록과 인쇄에는 그 상태인 예약만 (요약은 기간 전체)
-  var filtered = state.statusFilter !== 'all';
-  var shown = filtered ? rows.filter(function (r) { return r.deposit_status === state.statusFilter; }) : rows;
-  if (!shown.length) {
-    list.innerHTML = '<p class="empty">이 기간에 ' + (filtered ? '\'' + esc(state.statusFilter) + '\' ' : '') + '예약이 없습니다.</p>';
-    $('#print-box').innerHTML = '';
-    return;
+  $('#day-summary').innerHTML = summaryHtml(rows, extras);
+  var shown = [];
+
+  // 예약상태를 고르면 목록과 인쇄에는 그 상태인 예약만 (요약은 기간 전체). 검색어가 있으면 이름·전화번호·메모로 한 번 더 거른다.
+  function drawList() {
+    var filtered = state.statusFilter !== 'all';
+    var q = state.listQuery.trim().toLowerCase();
+    var qDigits = digits(q);
+    shown = rows.filter(function (r) {
+      if (filtered && r.deposit_status !== state.statusFilter) return false;
+      if (!q) return true;
+      var text = [r.name, r.memo, r.admin_memo].filter(Boolean).join(' ').toLowerCase();
+      return text.indexOf(q) >= 0 || (qDigits.length >= 3 && (r.phone_norm || '').indexOf(qDigits) >= 0);
+    });
+    // 목록에서 사라진 예약은 선택도 푼다
+    var visible = {};
+    shown.forEach(function (r) { visible[r.id] = true; });
+    Object.keys(state.selected).forEach(function (id) { if (!visible[id]) delete state.selected[id]; });
+    renderPrint(rows, shown.filter(function (r) { return !isCancelled(r); }), extras);
+    updateSelection();
+    if (!shown.length) {
+      list.innerHTML = '<p class="empty">' + (q ? '\'' + esc(state.listQuery.trim()) + '\' 검색 결과가 없습니다.' :
+        '이 기간에 ' + (filtered ? '\'' + esc(state.statusFilter) + '\' ' : '') + '예약이 없습니다.') + '</p>';
+      return;
+    }
+    var byDate = {};
+    shown.forEach(function (r) { (byDate[r.visit_date] = byDate[r.visit_date] || []).push(r); });
+    list.innerHTML = (rows.length >= LIMIT ? '<p class="notice">예약이 많아 앞의 ' + LIMIT + '건만 보여 줍니다. 기간을 줄여 주세요.</p>' : '') +
+      (filtered ? '<p class="notice info">예약상태 \'' + esc(state.statusFilter) + '\'인 예약 ' + shown.length + '건만 보는 중입니다.</p>' : '') +
+      Object.keys(byDate).sort().map(function (date) {
+        var g = byDate[date];
+        var d = dayInfo(date);
+        var active = g.filter(function (r) { return !isCancelled(r); });
+        var people = active.reduce(function (s, r) { return s + LIFT_TYPES.reduce(function (n, t) { return n + (r['lift_' + t[0] + '_adult'] || 0) + (r['lift_' + t[0] + '_child'] || 0); }, 0); }, 0);
+        return '<section class="date-group"><h3' + (d.weekend ? ' class="weekend"' : '') + '>' + esc(dateLabel(date)) + ' <span>' + esc(d.label) + ' · ' + active.length + '건' +
+          (people ? ' · 리프트 ' + people + '명' : '') + (g.length > active.length ? ' · 취소 ' + (g.length - active.length) + '건' : '') + '</span></h3>' +
+          '<div class="res-list">' + g.map(function (r) { return cardHtml(r, extras, { selectable: true }); }).join('') + '</div></section>';
+      }).join('');
+    bindCards(list, shown);
   }
-  var byDate = {};
-  shown.forEach(function (r) { (byDate[r.visit_date] = byDate[r.visit_date] || []).push(r); });
-  list.innerHTML = (rows.length >= LIMIT ? '<p class="notice">예약이 많아 앞의 ' + LIMIT + '건만 보여 줍니다. 기간을 줄여 주세요.</p>' : '') +
-    (filtered ? '<p class="notice info">예약상태 \'' + esc(state.statusFilter) + '\'인 예약 ' + shown.length + '건만 보는 중입니다.</p>' : '') +
-    Object.keys(byDate).sort().map(function (date) {
-      var g = byDate[date];
-      var d = dayInfo(date);
-      var active = g.filter(function (r) { return !isCancelled(r); });
-      var people = active.reduce(function (s, r) { return s + LIFT_TYPES.reduce(function (n, t) { return n + (r['lift_' + t[0] + '_adult'] || 0) + (r['lift_' + t[0] + '_child'] || 0); }, 0); }, 0);
-      return '<section class="date-group"><h3' + (d.weekend ? ' class="weekend"' : '') + '>' + esc(dateLabel(date)) + ' <span>' + esc(d.label) + ' · ' + active.length + '건' +
-        (people ? ' · 리프트 ' + people + '명' : '') + (g.length > active.length ? ' · 취소 ' + (g.length - active.length) + '건' : '') + '</span></h3>' +
-        '<div class="res-list">' + g.map(function (r) { return cardHtml(r, extras); }).join('') + '</div></section>';
-    }).join('');
-  bindCards(list, shown);
-  // 취소 건은 인쇄하지 않는다 (요약 제목에 '취소 n건 제외'로만 표시)
-  renderPrintTable(shown.filter(function (r) { return !isCancelled(r); }), extras);
+  function updateSelection() {
+    var n = shown.filter(function (r) { return state.selected[r.id]; }).length;
+    $('#select-count').textContent = n ? n + '건 선택' : '';
+    $('#sms-selected').disabled = !n;
+    $('#sms-selected').textContent = n ? '선택 ' + n + '건 문자 보내기' : '선택 문자 보내기';
+    $('#select-all').checked = n > 0 && n === shown.length;
+    $('#select-all').indeterminate = n > 0 && n < shown.length;
+  }
+
+  list.addEventListener('res-select', updateSelection);
+  $('#list-search').addEventListener('input', function (e) { state.listQuery = e.target.value; drawList(); });
+  $('#select-all').addEventListener('change', function (e) {
+    shown.forEach(function (r) {
+      if (e.target.checked) state.selected[r.id] = true;
+      else delete state.selected[r.id];
+    });
+    $all('input[data-select]', list).forEach(function (box) {
+      box.checked = e.target.checked;
+      box.closest('.res').classList.toggle('is-selected', e.target.checked);
+    });
+    updateSelection();
+  });
+  $('#sms-selected').addEventListener('click', function () {
+    openSmsSheet(shown.filter(function (r) { return state.selected[r.id]; }));
+  });
+  drawList();
 }
 
 // 예약상태 선택 상자: 지금 보는 매장들의 상태를 겹치지 않게
@@ -634,48 +678,52 @@ function statusOptions() {
   return list.map(function (s) { return '<option' + (s === state.statusFilter ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('');
 }
 
-// 요약 아래 미입금 상자: 예약상태가 '미입금'인 예약만 한 줄씩, 누르면 그 예약이 열린다
-function renderUnpaid(rows) {
-  var box = $('#day-unpaid');
-  var unpaid = rows.filter(function (r) { return r.deposit_status === '미입금'; });
-  if (!unpaid.length) { box.innerHTML = ''; return; }
-  var showDate = state.from !== state.to;
-  box.innerHTML = '<section class="unpaid-box"><h2>미입금 ' + unpaid.length + '건</h2><ul>' + unpaid.map(function (r) {
-    return '<li><button type="button" data-id="' + esc(r.id) + '">' +
-      '<span class="u-when">' + (showDate ? esc(Number(r.visit_date.slice(5, 7)) + '/' + Number(r.visit_date.slice(8, 10)) + ' ') : '') + esc(r.visit_time || '미정') + '</span>' +
-      '<span class="u-name">' + esc(r.name) + '</span>' +
-      '<span class="u-phone">' + esc(formatPhone(r.phone)) + '</span>' +
-      (state.storeFilter === 'all' ? storeTag(r.store_id) : '') + '</button></li>';
-  }).join('') + '</ul></section>';
-  $all('button[data-id]', box).forEach(function (b) {
-    b.addEventListener('click', function () {
-      openEditor(unpaid.find(function (r) { return r.id === b.dataset.id; }), null);
-    });
-  });
+// 인쇄: 전체 매장이면 첫 장에 전체 요약만, 다음 장부터 매장마다 새 장에 [매장 요약 + 명단].
+// 한 매장이면 [요약 + 명단] 한 묶음. 명단은 목록에 보이는 예약(상태·검색 반영)에서 취소 건을 뺀 것.
+function renderPrint(rows, printRows, extras) {
+  var period = state.from === state.to ? dateLabel(state.from) : dateLabel(state.from) + ' ~ ' + dateLabel(state.to);
+  var legend = '<span class="p-legend"><span class="p-loyal high">●</span>3회 이상 <span class="p-loyal mid">◑</span>2회 <span class="p-loyal low">○</span>1회</span>';
+  function page(title, sumRows, listRows) {
+    return '<section class="print-page"><h1 class="print-title">' + esc(period + ' · ' + title) + '</h1>' + summaryHtml(sumRows, extras) +
+      (listRows ? (listRows.length ? legend + printTableHtml(listRows, extras) : '<p class="muted">인쇄할 예약이 없습니다.</p>') : '') + '</section>';
+  }
+  var html;
+  if (state.storeFilter === 'all') {
+    var ids = storeIdsForQuery().filter(function (id) { return rows.some(function (r) { return r.store_id === id; }); });
+    html = page('전체 매장 요약', rows, null) + ids.map(function (id) {
+      function mine(r) { return r.store_id === id; }
+      return page(store(id).name + ' 예약', rows.filter(mine), printRows.filter(mine));
+    }).join('');
+  } else {
+    html = page(store(state.storeFilter).name + ' 예약', rows, printRows);
+  }
+  $('#print-box').innerHTML = rows.length ? html : '';
 }
 
-// 인쇄용: A4 세로에 한 줄 한 건. 하루만 볼 때는 날짜를 제목에만 둔다.
-function renderPrintTable(rows, extras) {
-  var showStore = state.storeFilter === 'all';
+// 인쇄 명단: A4 세로에 한 줄 한 건. 번호는 장마다 1부터. 인원은 리프트권마다 한 줄. 이름 앞 기호는 그 매장 방문 횟수.
+function printTableHtml(rows, extras) {
   var showDate = state.from !== state.to;
-  $('#print-box').innerHTML = '<table class="print-table"><colgroup><col class="c-time">' + (showStore ? '<col class="c-store">' : '') +
+  var LOYAL_MARK = { high: '●', mid: '◑', low: '○', none: '' };
+  return '<table class="print-table"><colgroup><col class="c-no"><col class="c-time">' +
     '<col class="c-name"><col class="c-phone"><col class="c-lift"><col class="c-lesson"><col class="c-dep"><col class="c-memo"></colgroup>' +
-    '<thead><tr><th>' + (showDate ? '날짜·시간' : '시간') + '</th>' + (showStore ? '<th>매장</th>' : '') +
+    '<thead><tr><th>번호</th><th>' + (showDate ? '날짜·시간' : '시간') + '</th>' +
     '<th>이름</th><th>전화</th><th>인원</th><th>강습</th><th>예약상태</th><th>메모</th></tr></thead><tbody>' +
-    rows.map(function (r) {
-      var lift = reservationLines(r, extras).map(function (l) { return l.label.replace('시간권', 'h') + ' ' + peopleText(l.adult, l.child); })
-        .concat(r.nolift_adult || r.nolift_child ? ['리프트권 미필요 ' + peopleText(r.nolift_adult, r.nolift_child)] : []).join(', ');
+    rows.map(function (r, i) {
+      var lift = reservationLines(r, extras).map(function (l) { return esc(l.label.replace('시간권', 'h') + ' ' + peopleText(l.adult, l.child)); })
+        .concat(r.nolift_adult || r.nolift_child ? [esc('리프트권 미필요 ' + peopleText(r.nolift_adult, r.nolift_child))] : []).join('<br>');
       var memo = [r.memo, r.admin_memo].filter(Boolean).join(' / ');
       var when = (showDate ? Number(r.visit_date.slice(5, 7)) + '/' + Number(r.visit_date.slice(8, 10)) + ' ' : '') + (r.visit_time || '');
-      return '<tr><td>' + esc(when) + '</td>' + (showStore ? '<td>' + esc(store(r.store_id).name) + '</td>' : '') +
-        '<td class="wrap">' + esc(r.name) + '</td><td>' + esc(formatPhone(r.phone)) + '</td><td class="wrap">' + esc(lift) + '</td>' +
+      var loyal = loyaltyClass(extras.visits[r.store_id + '|' + r.phone_norm] || 0);
+      return '<tr><td class="num">' + (i + 1) + '</td><td>' + esc(when) + '</td>' +
+        '<td class="wrap">' + (LOYAL_MARK[loyal] ? '<span class="p-loyal ' + loyal + '">' + LOYAL_MARK[loyal] + '</span> ' : '') + esc(r.name) + '</td>' +
+        '<td>' + esc(formatPhone(r.phone)) + '</td><td class="wrap">' + lift + '</td>' +
         '<td class="wrap">' + esc(lessonText(r)) + '</td><td class="wrap">' + (depClass(r.deposit_status) === 'unpaid' ? '<b>' + esc(r.deposit_status) + '</b>' : esc(r.deposit_status)) + '</td>' +
         '<td class="wrap">' + esc(memo) + '</td></tr>';
     }).join('') + '</tbody></table>';
 }
 
-
-function renderSummary(rows, extras) {
+// 요약: 권종별 대인·소인 합계, 강습 팀, 예약상태별 건수 (취소 건은 인원에서 뺀다). 화면과 인쇄에서 같이 쓴다.
+function summaryHtml(rows, extras) {
   var byLabel = {}, lessonKinds = {}, deposit = {}, nolift = { adult: 0, child: 0 };
   rows.forEach(function (r) {
     deposit[r.deposit_status] = (deposit[r.deposit_status] || 0) + 1;
@@ -705,40 +753,15 @@ function renderSummary(rows, extras) {
     sumAdult += s.adult; sumChild += s.child;
     return '<tr><td>' + esc(k) + '</td><td class="num">' + s.adult + '</td><td class="num">' + s.child + '</td></tr>';
   }).join('');
-  $('#day-summary').innerHTML = rows.length ? '<section class="summary"><h2>요약 · 예약 ' + rows.filter(function (r) { return !isCancelled(r); }).length + '건' + (deposit['취소'] ? ' (취소 ' + deposit['취소'] + '건 제외)' : '') + '</h2>' +
+  return rows.length ? '<section class="summary"><h2>요약 · 예약 ' + rows.filter(function (r) { return !isCancelled(r); }).length + '건' + (deposit['취소'] ? ' (취소 ' + deposit['취소'] + '건 제외)' : '') + '</h2>' +
     (labels.length ? '<table><thead><tr><th>권종</th><th>대인</th><th>소인</th></tr></thead><tbody>' + body +
       '</tbody><tfoot><tr><td>합계</td><td class="num">' + sumAdult + '</td><td class="num">' + sumChild + '</td></tr></tfoot></table>' : '') +
     '<div class="summary-extra"><span>강습 ' + (Object.keys(lessonKinds).length ? Object.keys(lessonKinds).sort().map(function (k) {
       return '<b>' + esc(k) + '</b> ' + lessonKinds[k].teams + '팀' + (lessonKinds[k].people ? '·' + lessonKinds[k].people + '명' : ''); }).join(' / ') : '없음') + '</span>' +
       // [객실 기능 보관]
       // (rooms ? '<span>객실 ' + rooms + '실' + (roomTotal ? ' ' + won(roomTotal) + '원' : '') + (roomUnpaid ? ' · <b class="room-pay unpaid">객실 미입금 ' + roomUnpaid + '건</b>' : '') + '</span>' : '') +
-      Object.keys(deposit).map(function (k) { return '<span class="dep ' + depClass(k, state.storeFilter !== 'all' ? state.storeFilter : null) + '">' + esc(k) + ' ' + deposit[k] + '</span>'; }).join('') +
+      Object.keys(deposit).map(function (k) { return '<span class="dep ' + depClass(k) + '">' + esc(k) + ' ' + deposit[k] + '</span>'; }).join('') +
     '</div></section>' : '';
-}
-
-// ---------- 새 접수 ----------
-async function renderNew() {
-  var main = $('#main');
-  main.innerHTML = '<div class="toolbar"><strong>새 접수</strong><span class="muted">확인하지 않은 예약</span><span class="spacer"></span>' +
-    '<button class="btn" id="check-all">모두 확인</button></div><div id="new-list"><p class="empty">불러오는 중...</p></div>';
-  var list = $('#new-list');
-  var res = await db.from('reservations').select('*').is('checked_at', null).is('deleted_at', null)
-    .in('store_id', storeIdsForQuery()).order('created_at', { ascending: false }).limit(200);
-  if (res.error) throw res.error;
-  var rows = res.data;
-  var extras = await loadExtras(rows);
-  if (!list.isConnected) return;
-  list.innerHTML = rows.length ? '<div class="res-list">' + rows.map(function (r) { return cardHtml(r, extras, { showDate: true, showCreated: true }); }).join('') + '</div>'
-    : '<p class="empty">확인할 새 접수가 없습니다.</p>';
-  bindCards(list, rows);
-  $('#check-all').addEventListener('click', async function () {
-    if (!rows.length) return;
-    var upd = await db.from('reservations').update({ checked_at: new Date().toISOString(), checked_by: state.me.name })
-      .in('id', rows.map(function (r) { return r.id; }));
-    if (upd.error) return fail(upd.error);
-    refreshNewCount();
-    render();
-  });
 }
 
 // ---------- 휴지통 ----------
@@ -794,10 +817,10 @@ async function findCustomers(q, storeIds) {
 }
 
 function customerTableHtml(list) {
-  return '<table class="data-table"><thead><tr><th></th><th>이름</th><th>전화</th><th>매장</th><th>예약</th><th class="hide-m">최근 이용일</th></tr></thead><tbody>' +
+  return '<table class="data-table"><thead><tr><th></th><th>이름</th><th>전화</th><th>매장</th><th class="hide-m">예약</th><th class="hide-m">최근 이용일</th></tr></thead><tbody>' +
     list.map(function (c, i) {
       return '<tr class="cust-row" data-i="' + i + '"><td><span class="loyal ' + loyaltyClass(c.count) + '"></span></td><td><b>' + esc(c.name) + '</b></td><td>' + esc(formatPhone(c.phone)) + '</td><td>' +
-        storeTag(c.store_id) + '</td><td class="num">' + c.count + '회</td><td class="hide-m">' + esc(c.last || '-') + '</td></tr>';
+        storeTag(c.store_id) + '</td><td class="num hide-m">' + c.count + '회</td><td class="hide-m">' + esc(c.last || '-') + '</td></tr>';
     }).join('') + '</tbody></table>';
 }
 
@@ -865,56 +888,154 @@ function openSheet(html) {
 $('#sheet').addEventListener('close', function () { if (state.view !== 'settings') render(); });
 
 // ---------- 고객 상세 ----------
+// 고객 검색에서 고른 고객 (매장마다 따로): ① 회원정보 요약 ② 이 고객으로 예약하기 ③ 이 매장 예약 내역 (최근순)
 async function openCustomer(c) {
-  var phone = c.phone_norm;
-  var resQuery = db.from('reservations').select('*').in('store_id', state.allowedIds).is('deleted_at', null).order('visit_date', { ascending: false }).limit(300);
+  var phone = c.phone_norm, sid = c.store_id;
+  var resQuery = db.from('reservations').select('*').eq('store_id', sid).is('deleted_at', null)
+    .order('visit_date', { ascending: false }).order('visit_time', { ascending: false }).limit(300);
   resQuery = phone ? resQuery.eq('phone_norm', phone) : resQuery.eq('name', c.name);
   var results = await Promise.all([
     resQuery,
     phone ? db.rpc('phone_store_visits', { p_phone: phone }) : Promise.resolve({ data: [] }),
-    phone ? db.from('customers').select('*').eq('phone_norm', phone).in('store_id', state.allowedIds) : Promise.resolve({ data: [] })
+    phone ? db.from('customers').select('*').eq('phone_norm', phone).eq('store_id', sid) : Promise.resolve({ data: [] })
   ]);
   if (results[0].error) return fail(results[0].error);
   var rows = results[0].data;
   var counts = results[1].data || [];
-  var custRows = results[2].data || [];
+  var members = results[2].data || [];
+  var member = members.find(function (m) { return m.memo; }) || members[0];
   var extras = await loadExtras(rows);
-  var countText = state.stores.map(function (s) {
-    var hit = counts.find(function (x) { return x.store_id === s.id; });
-    return hit ? s.name + ' ' + hit.visits + '회' : '';
-  }).filter(Boolean).join(' · ');
-  var legacyInfo = custRows.map(function (m) {
-    return storeTag(m.store_id) + ' ' + [m.legacy_member_no ? '예전 회원번호 ' + m.legacy_member_no : '', m.gender, m.region, m.joined_at ? '가입 ' + m.joined_at.slice(0, 10) : '']
-      .filter(Boolean).map(function (part) { return '<span class="nowrap">' + esc(part) + '</span>'; }).join(' · ');
-  }).join('<br>');
-  var memoStores = state.allowedIds;
+  var here = counts.find(function (x) { return x.store_id === sid; });
+  var visits = here ? Number(here.visits) : rows.filter(function (r) { return !isCancelled(r); }).length;
+  var today = todayKST();
+  var past = rows.filter(function (r) { return r.visit_date <= today && !isCancelled(r); });
+  var upcoming = rows.filter(function (r) { return r.visit_date > today && !isCancelled(r); }).length;
+  var others = counts.filter(function (x) { return x.store_id !== sid && state.allowedIds.indexOf(x.store_id) >= 0; })
+    .map(function (x) { return store(x.store_id).name + ' ' + x.visits + '회'; });
+  var legacy = member ? [member.legacy_member_no ? '예전 회원번호 ' + member.legacy_member_no : '', member.gender, member.region,
+    member.joined_at ? '가입 ' + member.joined_at.slice(0, 10) : ''].filter(Boolean) : [];
+  function infoRow(label, valueHtml) { return '<div class="info-row"><span>' + esc(label) + '</span><b>' + valueHtml + '</b></div>'; }
   var sheet = openSheet(
-    '<div class="sheet-head"><h2>' + esc(c.name) + ' <span class="muted">' + esc(formatPhone(c.phone)) + '</span></h2><button class="btn" data-close>닫기</button></div>' +
+    '<div class="sheet-head"><h2>' + esc(c.name) + ' ' + storeTag(sid) + '</h2>' +
+      (phone ? '<a class="btn" href="tel:' + esc(phone) + '">전화</a>' : '') + '<button class="btn" data-close>닫기</button></div>' +
     '<div class="sheet-body">' +
-      '<section class="panel"><h3>매장별 이용</h3><div>' + esc(countText || '이용 기록 없음') + '</div>' +
-        (legacyInfo ? '<div class="muted">' + legacyInfo + '</div>' : '') +
-        (phone ? '<a class="btn small" href="tel:' + esc(phone) + '">전화</a>' : '') +
+      '<section class="panel"><h3>회원정보</h3><div class="info-grid">' +
+        infoRow('전화', esc(formatPhone(c.phone) || '-')) +
+        infoRow('방문', '<span class="loyal ' + loyaltyClass(visits) + '"></span> ' + esc(loyaltyLabel(visits))) +
+        infoRow('최근 이용일', esc(past.length ? past[0].visit_date : '-')) +
+        infoRow('첫 이용일', esc(past.length ? past[past.length - 1].visit_date : '-')) +
+        (upcoming ? infoRow('다가오는 예약', upcoming + '건') : '') +
+        (others.length ? infoRow('다른 매장', esc(others.join(', '))) : '') +
+        (legacy.length ? infoRow('예전 사이트', esc(legacy.join(' · '))) : '') +
+      '</div>' +
+      (phone ? '<label>고객 메모<textarea id="cust-memo">' + esc(member && member.memo || '') + '</textarea></label><button class="btn" id="save-memo">메모 저장</button>' : '') +
       '</section>' +
-      (phone ? '<section class="panel"><h3>고객 메모</h3>' + memoStores.map(function (sid) {
-        var m = custRows.find(function (x) { return x.store_id === sid && x.memo; }) || custRows.find(function (x) { return x.store_id === sid; });
-        return '<label>' + esc(store(sid).name) + '<textarea data-memo-store="' + sid + '">' + esc(m && m.memo || '') + '</textarea></label>';
-      }).join('') + '<button class="btn" id="save-memo">메모 저장</button></section>' : '') +
-      '<section class="panel"><h3>예약 ' + rows.length + '건</h3><div class="res-list" id="cust-list">' +
-        rows.map(function (r) { return cardHtml(r, extras, { showDate: true, showStore: true }); }).join('') + '</div></section>' +
+      '<button type="button" class="btn primary wide big" id="cust-book">이 고객으로 예약하기</button>' +
+      '<section class="panel"><h3>예약 내역 ' + rows.length + '건</h3>' +
+        (rows.length ? '<div class="res-list" id="cust-list">' + rows.map(function (r) { return cardHtml(r, extras, { showDate: true }); }).join('') + '</div>'
+                     : '<p class="muted">예약 기록이 없습니다.</p>') +
+      '</section>' +
     '</div>');
-  bindCards($('#cust-list', sheet), rows);
+  if (rows.length) bindCards($('#cust-list', sheet), rows);
+  $('#cust-book', sheet).addEventListener('click', function () {
+    openEditor(null, { store_id: sid, name: c.name || '', phone: c.phone || '' });
+  });
   var saveBtn = $('#save-memo', sheet);
   if (saveBtn) saveBtn.addEventListener('click', async function () {
-    for (var i = 0; i < memoStores.length; i += 1) {
-      var sid = memoStores[i];
-      var text = $('[data-memo-store="' + sid + '"]', sheet).value.trim();
-      var existing = custRows.find(function (x) { return x.store_id === sid && x.memo; }) || custRows.find(function (x) { return x.store_id === sid; });
-      var res = existing
-        ? await db.from('customers').update({ memo: text || null, updated_at: new Date().toISOString() }).eq('id', existing.id)
-        : (text ? await db.from('customers').insert({ store_id: sid, phone_norm: phone, name: c.name, memo: text }) : { error: null });
-      if (res.error) return fail(res.error);
-    }
+    var text = $('#cust-memo', sheet).value.trim();
+    var res = member
+      ? await db.from('customers').update({ memo: text || null, updated_at: new Date().toISOString() }).eq('id', member.id)
+      : (text ? await db.from('customers').insert({ store_id: sid, phone_norm: phone, name: c.name, memo: text }) : { error: null });
+    if (res.error) return fail(res.error);
     toast('고객 메모를 저장했습니다.');
+  });
+}
+
+// ---------- 선택 문자 ----------
+// 날짜별 목록에서 체크한 예약 고객에게 문자를 보낸다. 직접 쓰거나 저장 문구를 고르고, 각 고객에게 그 예약 매장 번호로 나간다.
+// {이름}·{이용일}·{매장}은 고객마다 바뀐다. 실제 발송은 서버(send_staff_sms → reservation-notify)가 한다.
+async function openSmsSheet(targets) {
+  if (!targets.length) return;
+  var tpl = await db.from('sms_templates').select('*').order('sort_order').order('id');
+  if (tpl.error) return fail(tpl.error);
+  var templates = tpl.data || [];
+  function hasMobile(r) { return /^01[016789]\d{7,8}$/.test(digits(r.phone)); }
+  function hasSender(r) { return isNolleowa(r.store_id) || !!store(r.store_id).sms_sender; }
+  var ok = targets.filter(function (r) { return hasMobile(r) && hasSender(r); });
+  var noPhone = targets.filter(function (r) { return !hasMobile(r); }).length;
+  var noSender = targets.filter(function (r) { return hasMobile(r) && !hasSender(r); });
+  var noSenderStores = Array.from(new Set(noSender.map(function (r) { return store(r.store_id).name; })));
+  var byStore = {};
+  ok.forEach(function (r) { byStore[r.store_id] = (byStore[r.store_id] || 0) + 1; });
+  var sheet = openSheet(
+    '<div class="sheet-head"><h2>선택 문자 보내기</h2><button type="button" class="btn" data-close>닫기</button></div>' +
+    '<div class="sheet-body">' +
+      '<section class="panel"><h3>받는 사람 ' + ok.length + '명</h3>' +
+        '<div class="checks">' + Object.keys(byStore).map(function (id) { return '<span>' + storeTag(id) + ' ' + byStore[id] + '명</span>'; }).join('') + '</div>' +
+        (noPhone ? '<p class="notice">휴대폰 번호가 없는 ' + noPhone + '명은 빼고 보냅니다.</p>' : '') +
+        (noSender.length ? '<p class="notice">' + esc(noSenderStores.join(', ')) + ' 매장은 문자 발신번호가 아직 설정되지 않아 ' + noSender.length + '명은 보내지 않습니다.</p>' : '') +
+        '<p class="muted">각 고객에게 그 예약 매장 번호로 나갑니다.</p>' +
+      '</section>' +
+      '<section class="panel"><h3>내용</h3>' +
+        (templates.length ? '<label>저장 문구<select id="sms-template"><option value="">직접 입력</option>' +
+          templates.map(function (t) { return '<option value="' + t.id + '">' + esc(t.title) + '</option>'; }).join('') + '</select></label>' : '') +
+        '<textarea id="sms-text" rows="8" maxlength="1000" placeholder="보낼 내용을 입력하세요"></textarea>' +
+        '<div class="sms-vars">' + ['{이름}', '{이용일}', '{매장}'].map(function (v) { return '<button type="button" class="btn small" data-var="' + v + '">' + v + '</button>'; }).join('') +
+          '<span class="muted small-text">누르면 커서 자리에 넣습니다. 고객마다 이름·이용일·매장으로 바뀝니다.</span></div>' +
+        '<div class="muted" id="sms-meta"></div>' +
+        (state.me.is_admin ? '<button type="button" class="btn" id="sms-save-tpl">이 내용을 저장 문구로</button>' : '') +
+      '</section>' +
+    '</div>' +
+    '<div class="sheet-foot"><span class="spacer"></span><button type="button" class="btn primary" id="sms-send"' + (ok.length ? '' : ' disabled') + '>' + ok.length + '명에게 보내기</button></div>');
+  var text = $('#sms-text', sheet);
+  // 길이·요금은 바뀔 자리를 '홍길동', '12월 20일(일) 10:00', '국가대표'로 넣어 어림한다
+  function estimate() {
+    var sample = text.value.replace(/\{이름\}/g, '홍길동').replace(/\{이용일\}/g, '12월 20일(일) 10:00').replace(/\{매장\}/g, '국가대표');
+    var bytes = smsBytes(sample);
+    var type = bytes > 90 ? 'LMS' : 'SMS';
+    return { bytes: bytes, type: type, cost: ok.length * SMS_PRICE[type] };
+  }
+  function syncMeta() {
+    var e = estimate();
+    $('#sms-meta', sheet).textContent = text.value.trim() ? '약 ' + e.bytes + '바이트 · ' + (e.type === 'SMS' ? '단문(SMS)' : '장문(LMS)') +
+      ' · 예상 비용 약 ' + won(e.cost) + '원 (부가세 별도)' : '';
+  }
+  text.addEventListener('input', syncMeta);
+  var pick = $('#sms-template', sheet);
+  if (pick) pick.addEventListener('change', function () {
+    var t = templates.find(function (x) { return String(x.id) === pick.value; });
+    if (t) text.value = t.body;
+    syncMeta();
+  });
+  $all('[data-var]', sheet).forEach(function (b) {
+    b.addEventListener('click', function () {
+      text.setRangeText(b.dataset.var, text.selectionStart, text.selectionEnd, 'end');
+      text.focus();
+      syncMeta();
+    });
+  });
+  var saveTpl = $('#sms-save-tpl', sheet);
+  if (saveTpl) saveTpl.addEventListener('click', async function () {
+    if (!text.value.trim()) return toast('저장할 내용을 먼저 입력하세요.');
+    var title = (prompt('저장 문구 이름 (예: 우천 안내)') || '').trim();
+    if (!title) return;
+    var res = await db.from('sms_templates').insert({ title: title, body: text.value.trim(), updated_by: state.me.name }).select('*').single();
+    if (res.error) return fail(res.error);
+    templates.push(res.data);
+    toast('\'' + title + '\' 문구를 저장했습니다.');
+  });
+  $('#sms-send', sheet).addEventListener('click', async function () {
+    if (!text.value.trim()) { text.focus(); return toast('보낼 내용을 입력하세요.'); }
+    var e = estimate();
+    if (!confirm(ok.length + '명에게 문자를 보냅니다.\n예상 비용 약 ' + won(e.cost) + '원 (부가세 별도)\n보낼까요?')) return;
+    var btn = this;
+    btn.disabled = true;
+    var res = await db.rpc('send_staff_sms', { p_ids: ok.map(function (r) { return r.id; }), p_text: text.value.trim() });
+    btn.disabled = false;
+    if (res.error) return fail(res.error);
+    toast(res.data.queued + '명에게 발송을 요청했습니다. 결과는 각 예약의 기록에서 볼 수 있습니다.');
+    state.selected = {};
+    sheet.close();
   });
 }
 
@@ -1000,7 +1121,7 @@ function lessonRow(l) {
     '<button type="button" class="btn small danger" data-remove-lesson>삭제</button></div>';
 }
 
-async function openEditor(existing, prefill, autoSave) {
+async function openEditor(existing, prefill) {
   var r = existing ? Object.assign({}, existing) : Object.assign({
     store_id: state.storeFilter !== 'all' ? Number(state.storeFilter) : state.allowedIds[0],
     visit_date: state.view === 'day' ? state.from : todayKST(), visit_time: '시간 미정', source: 'staff'
@@ -1015,7 +1136,7 @@ async function openEditor(existing, prefill, autoSave) {
   var sheet = openSheet(
     '<form id="res-form" novalidate>' +
     '<div class="sheet-head"><h2>' + (existing ? '예약 수정' : '예약 등록') + '</h2>' +
-      (existing && !existing.checked_at ? '<span class="tag new">새 접수</span>' : '') +
+      (existing && existing.phone ? '<a class="btn phone-only" href="tel:' + esc(digits(existing.phone)) + '">전화</a>' : '') +
       '<button type="button" class="btn" data-close>닫기</button></div>' +
     '<div class="sheet-body">' +
       (prefill && prefill.source && prefill.source !== 'staff' ? '<p class="notice info">' + esc(SOURCE_LABEL[prefill.source] || prefill.source) + '에서 넘어온 내용입니다. 확인 후 저장하세요.' +
@@ -1117,7 +1238,7 @@ async function openEditor(existing, prefill, autoSave) {
     syncPrice();
   }
   function syncNotice() {
-    field('deposit_status').className = 'dep ' + depClass(field('deposit_status').value, currentStore());
+    field('deposit_status').className = 'dep ' + depClass(field('deposit_status').value);
     var box = $('#nol-notice', sheet);
     var next = field('deposit_status').value;
     var msg = '';
@@ -1125,8 +1246,11 @@ async function openEditor(existing, prefill, autoSave) {
     if (isNolleowa(sid)) {
       if (existing && next !== existing.deposit_status && next === '예약 완료') msg = '저장하면 고객에게 예약 확정 안내(알림톡)가 나갑니다.';
       if (existing && next !== existing.deposit_status && next === '취소') msg = '저장하면 고객에게 취소 안내(알림톡)가 나갑니다.';
-    } else if (storeSmsOn(sid) && existing && storeConfirmStatus(sid, next) && !storeConfirmStatus(sid, existing.deposit_status)) {
-      msg = '저장하면 고객에게 예약 확정 안내 문자가 나갑니다.';
+    } else if (storeSmsOn(sid) && existing && sendsConfirmSms(sid, existing.deposit_status, next)) {
+      msg = '저장하면 고객에게 예약 완료 안내 문자가 나갑니다.';
+    } else if (storeSmsOn(sid) && !existing && field('send_notice').checked) {
+      if (next === '미입금') msg = '저장하면 고객에게 입금 안내 문자(계좌 안내)가 나갑니다.';
+      if (sendsConfirmSms(sid, null, next)) msg = '저장하면 고객에게 예약 완료 안내 문자가 나갑니다.';
     }
     box.textContent = msg;
     box.hidden = !msg;
@@ -1196,7 +1320,7 @@ async function openEditor(existing, prefill, autoSave) {
       peopleRow.classList.toggle('is-none', e.target.value === 'none');
       if (e.target.value === 'none') $('[data-p=comb]', peopleRow).checked = false;
     }
-    if (e.target.name === 'deposit_status') syncNotice();
+    if (e.target.name === 'deposit_status' || e.target.name === 'send_notice') syncNotice();
     // [객실 기능 보관]
     // if (e.target.name === 'room_price') roomPriceDirty = e.target.value !== '';
     // if (e.target.name && (e.target.name.indexOf('room_') === 0 || e.target.name === 'visit_date')) syncRoom();
@@ -1321,9 +1445,8 @@ async function openEditor(existing, prefill, autoSave) {
         if (digits(row.phone) && dup.data && dup.data.length && !confirm('같은 날 같은 전화번호 예약이 이미 있습니다. 그래도 등록할까요?')) return;
         row.source = r.source || 'staff';
         row.homepage_url = r.homepage_url || null;
-        // 카톡 바로 등록은 직원 확인 전이라 새 접수로 남긴다
-        row.checked_at = autoSave ? null : new Date().toISOString();
-        row.checked_by = autoSave ? null : state.me.name;
+        row.checked_at = new Date().toISOString();
+        row.checked_by = state.me.name;
         var silent = (isNolleowa(sid) || storeSmsOn(sid)) && !field('send_notice').checked;
         if (cancelled) {
           // 처음부터 취소로 등록하면 바로 휴지통에 넣는다 (고객 알림 없음)
@@ -1341,7 +1464,7 @@ async function openEditor(existing, prefill, autoSave) {
           var ins2 = await db.from('reservations').insert(row);
           if (ins2.error) throw ins2.error;
         }
-        toast(store(sid).name + ' ' + name + (autoSave ? ' 예약을 새 접수에 넣었습니다. 내용을 보고 "확인"을 눌러 주세요.' : ' 예약을 등록했습니다.'));
+        toast(store(sid).name + ' ' + name + ' 예약을 등록했습니다.');
         if (date < state.from || date > state.to) { state.from = date; state.to = date; }
         // 다른 매장 탭을 보고 있었으면 등록한 매장 탭으로 옮겨 바로 보이게 한다
         if (state.storeFilter !== 'all' && String(state.storeFilter) !== String(sid)) {
@@ -1349,36 +1472,14 @@ async function openEditor(existing, prefill, autoSave) {
           localStorage.setItem('storeFilter', state.storeFilter);
           renderStoreTabs();
         }
-        if (autoSave) setView('new');
       }
       sheet.close();
-      refreshNewCount();
     } catch (err) {
       fail(err);
     } finally {
       btn.disabled = false;
     }
   });
-
-  // 새 접수 예약을 열면 확인 처리 버튼
-  if (existing && !existing.checked_at) {
-    var head = $('.sheet-head', sheet);
-    var checkBtn = document.createElement('button');
-    checkBtn.type = 'button';
-    checkBtn.className = 'btn';
-    checkBtn.textContent = '확인 처리';
-    head.insertBefore(checkBtn, head.lastChild);
-    checkBtn.addEventListener('click', async function () {
-      var res = await db.from('reservations').update({ checked_at: new Date().toISOString(), checked_by: state.me.name }).eq('id', existing.id);
-      if (res.error) return fail(res.error);
-      existing.checked_at = new Date().toISOString();
-      checkBtn.remove();
-      $('.tag.new', head) && $('.tag.new', head).remove();
-      refreshNewCount();
-    });
-  }
-  // 바로 등록: 평소 "등록" 버튼과 같은 계산·중복 확인으로 저장한다. 이름·이용일이 없으면 저장하지 않고 화면에 남는다.
-  if (autoSave) form.requestSubmit();
 }
 
 var FIELD_LABEL = {
@@ -1394,14 +1495,21 @@ var FIELD_LABEL = {
 var LOG_HIDDEN = ['phone_norm', 'base_price', 'lift_prices', 'checked_by', 'status', 'cancelled_at', 'cancelled_by', 'helmet_own'];
 
 async function loadHistory(r, sheet) {
-  var jobs = [db.from('reservation_logs').select('*').eq('reservation_id', r.id).order('created_at', { ascending: false }).limit(50)];
+  var jobs = [
+    db.from('reservation_logs').select('*').eq('reservation_id', r.id).order('created_at', { ascending: false }).limit(50),
+    db.from('staff_messages').select('body,status,error,sent_by,created_at').eq('reservation_id', r.id).order('created_at', { ascending: false }).limit(20)
+  ];
   if (isNolleowa(r.store_id) || storeSmsOn(r.store_id)) jobs.push(db.from('reservation_notifications').select('kind,status,error,updated_at').eq('reservation_id', r.id));
   var results = await Promise.all(jobs);
   var logs = results[0].data || [];
-  var KIND = { received: isNolleowa(r.store_id) ? '접수 안내' : '입금 안내', deposit_request: '입금 요청', confirmed: '확정 안내', cancelled: '취소 안내' };
+  var KIND = { received: isNolleowa(r.store_id) ? '접수 안내' : '입금 안내', deposit_request: '입금 요청', confirmed: isNolleowa(r.store_id) ? '확정 안내' : '예약 완료 안내', cancelled: '취소 안내' };
   var STATUS = { pending: '발송 대기', sending: '발송 중', sent: '발송 완료', failed: '발송 실패', skipped: '보내지 않음' };
-  var notices = (results[1] && results[1].data || []).map(function (n) {
+  var notices = (results[2] && results[2].data || []).map(function (n) {
     return '<div>' + esc(KIND[n.kind] || n.kind) + ': <b>' + esc(STATUS[n.status] || n.status) + '</b> <span class="muted">' + esc(new Date(n.updated_at).toLocaleString('ko-KR')) + '</span>' + (n.error ? ' ' + esc(n.error) : '') + '</div>';
+  }).join('');
+  var staffSms = (results[1].data || []).map(function (m) {
+    return '<div>선택 문자: <b>' + esc(STATUS[m.status] || m.status) + '</b> ' + esc(m.sent_by || '') + ' <span class="muted">' + esc(new Date(m.created_at).toLocaleString('ko-KR')) + '</span>' +
+      (m.error ? ' ' + esc(m.error) : '') + '<br><span class="muted">' + esc(m.body) + '</span></div>';
   }).join('');
   var lines = logs.map(function (l) {
     var changes = l.changes ? Object.keys(l.changes).filter(function (k) { return LOG_HIDDEN.indexOf(k) < 0; }).map(function (k) {
@@ -1414,7 +1522,7 @@ async function loadHistory(r, sheet) {
   }).join('');
   var meta = '<div class="muted">등록: ' + esc(r.created_by || '') + ' ' + esc(new Date(r.created_at).toLocaleString('ko-KR')) +
     (r.checked_by ? ' · 확인: ' + esc(r.checked_by) : '') + (r.legacy_reserve_seq ? ' · 예전 예약번호 ' + r.legacy_reserve_seq : '') + '</div>';
-  $('#history', sheet).innerHTML = meta + (notices ? '<div><b>고객 안내</b></div>' + notices : '') + (lines || '<div class="muted">수정 기록이 없습니다.</div>');
+  $('#history', sheet).innerHTML = meta + (notices || staffSms ? '<div><b>고객 안내</b></div>' + notices + staffSms : '') + (lines || '<div class="muted">수정 기록이 없습니다.</div>');
 }
 
 // ---------- 설정 ----------
@@ -1429,12 +1537,11 @@ async function renderSettings() {
       '<div class="checks"><button class="btn" id="pw-save">비밀번호 변경</button><button class="btn danger" id="logout-btn">로그아웃</button></div></section>' +
     '<section class="panel"><h3>리프트권 단가 <span class="muted">(네 매장 공통 · 예약 등록 때 자동 계산)</span></h3><div id="price-box"></div></section>' +
     (admin ? '<section class="panel"><h3>직원 관리</h3><div id="staff-box">불러오는 중...</div><button class="btn" id="staff-add">+ 직원 추가</button></section>' : '') +
-    (admin ? '<section class="panel"><h3>안내 문자 <span class="muted">(국가대표·스카이·초이스 · 미입금은 입금 안내, 예약 완료는 확정 안내 · Npay 제외)</span></h3><div id="sms-box"></div></section>' : '') +
-    '<section class="panel"><h3>휴지통</h3><button class="btn" data-goto="trash">휴지통 열기</button></section>' +
+    (admin ? '<section class="panel"><h3>안내 문자 <span class="muted">(국가대표·스카이·초이스 · 미입금으로 등록하면 입금 안내, 미입금에서 예약 완료·부분입금·입금·Npay로 바꾸면 예약 완료 안내 · 스카이는 예약 완료로 등록할 때도)</span></h3><div id="sms-box"></div></section>' : '') +
+    (admin ? '<section class="panel"><h3>저장 문구 <span class="muted">(선택 문자 보내기에서 골라 쓰는 문구 · {이름}·{이용일}·{매장}은 고객마다 바뀜)</span></h3><div id="tpl-box">불러오는 중...</div><button class="btn" id="tpl-add">+ 문구 추가</button></section>' : '') +
     '<section class="panel"><h3>공휴일 <span class="muted">(주말 요금 적용, 놀러와 관리자 화면에서 편집)</span></h3><div class="muted">' +
       Object.keys(state.holidays).sort().filter(function (d) { return d >= todayKST(); }).slice(0, 12).map(function (d) { return esc(d + ' ' + state.holidays[d]); }).join(' · ') + '</div></section>' +
   '</div>';
-  $('[data-goto=trash]', main).addEventListener('click', function () { setView('trash'); });
   $('#logout-btn').addEventListener('click', logout);
   $('#pw-save').addEventListener('click', async function () {
     var f = $('#pw-form');
@@ -1450,7 +1557,52 @@ async function renderSettings() {
     $('#staff-add').addEventListener('click', function () { openStaff(null); });
     renderStaffList();
     renderStoreSms();
+    $('#tpl-add').addEventListener('click', function () { openTemplate(null); });
+    renderTemplates();
   }
+}
+
+// 저장 문구 목록 (관리자). 누르면 고치거나 지울 수 있다.
+async function renderTemplates() {
+  var box = $('#tpl-box');
+  var res = await db.from('sms_templates').select('*').order('sort_order').order('id');
+  if (res.error) return fail(res.error);
+  if (!box.isConnected) return;
+  var list = res.data || [];
+  box.innerHTML = list.length ? '<table class="data-table"><tbody>' + list.map(function (t, i) {
+    return '<tr class="cust-row" data-i="' + i + '"><td><b>' + esc(t.title) + '</b></td><td class="wrap-cell muted">' + esc(t.body) + '</td></tr>';
+  }).join('') + '</tbody></table>' : '<p class="muted">저장한 문구가 없습니다.</p>';
+  $all('tr[data-i]', box).forEach(function (tr) { tr.addEventListener('click', function () { openTemplate(list[Number(tr.dataset.i)]); }); });
+}
+function openTemplate(t) {
+  var sheet = openSheet(
+    '<form id="tpl-form"><div class="sheet-head"><h2>' + (t ? '저장 문구 고치기' : '저장 문구 추가') + '</h2><button type="button" class="btn" data-close>닫기</button></div>' +
+    '<div class="sheet-body"><section class="panel">' +
+      '<label>이름<input name="title" required value="' + esc(t ? t.title : '') + '" placeholder="예: 우천 안내"></label>' +
+      '<label>내용<textarea name="body" rows="8" maxlength="1000" required>' + esc(t ? t.body : '') + '</textarea></label>' +
+      '<p class="muted">{이름}·{이용일}·{매장}을 넣으면 고객마다 바뀝니다.</p>' +
+    '</section></div>' +
+    '<div class="sheet-foot">' + (t ? '<button type="button" class="btn danger" id="tpl-del">삭제</button>' : '') +
+      '<span class="spacer"></span><button type="submit" class="btn primary">저장</button></div></form>');
+  var form = $('#tpl-form', sheet);
+  form.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    var row = { title: form.title.value.trim(), body: form.body.value.trim(), updated_by: state.me.name, updated_at: new Date().toISOString() };
+    if (!row.title || !row.body) return toast('이름과 내용을 입력하세요.');
+    var res = t ? await db.from('sms_templates').update(row).eq('id', t.id) : await db.from('sms_templates').insert(row);
+    if (res.error) return fail(res.error);
+    sheet.close();
+    toast('저장 문구를 저장했습니다.');
+    renderTemplates();
+  });
+  var del = $('#tpl-del', sheet);
+  if (del) del.addEventListener('click', async function () {
+    if (!confirm('\'' + t.title + '\' 문구를 지울까요?')) return;
+    var res = await db.from('sms_templates').delete().eq('id', t.id);
+    if (res.error) return fail(res.error);
+    sheet.close();
+    renderTemplates();
+  });
 }
 
 // 매장별 안내 문자 설정. 발신번호는 솔라피에 등록된 번호만 쓸 수 있고, 비워 두면 그 매장은 문자를 보내지 않는다.
