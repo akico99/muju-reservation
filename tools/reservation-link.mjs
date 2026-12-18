@@ -1,9 +1,9 @@
 // 홈페이지 예약글 → 예약사이트 "새 예약" 링크
 // 원래 PC의 카톡 알림 폴더(ㅊㅇㅅ)에 kgrc_check.mjs, kgrc_kakao.mjs와 함께 둔다.
 //  - kgrc_check.mjs가 예약확인 글을 찾으면 링크를 만들어 reservation_links.json에 적어 둔다.
-//  - kgrc_kakao.mjs가 그 글 알림을 보낼 때 "게시글 열기" 버튼 대신 "예약사이트에 바로 등록" 버튼을 단다.
-// 버튼을 누르면 예약사이트가 "새 접수"로 바로 저장한다(auto=1). 직원이 새 접수 탭에서 확인 처리한다.
-// 같은 글을 다시 누르면 새로 만들지 않고 저장된 예약을 연다.
+//  - kgrc_kakao.mjs가 그 글 알림을 보낼 때 "게시글 열기" 버튼 대신 "예약사이트에 등록" 버튼을 단다.
+// 버튼을 누르면 예약사이트에 내용이 채워진 예약 등록 화면이 열리고, 직원이 확인한 뒤 저장한다.
+// 같은 글로 이미 저장한 예약이 있으면 그 예약을 연다.
 // 단독 실행: node reservation-link.mjs '<kgrc_check 결과의 글 하나 JSON>'
 import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
@@ -53,7 +53,6 @@ export function reservationLink(post) {
   if (memo) params.set('memo', memo);
   params.set('src', 'homepage');
   if (post.url) params.set('url', post.url);
-  params.set('auto', '1');
   return SITE + '#new?' + params.toString();
 }
 
