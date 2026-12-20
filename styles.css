@@ -291,10 +291,12 @@ label > .stepper { align-self: flex-start; }
 .draft-tabs button { flex: none; border: 0; background: none; padding: 7px 14px; border-radius: 8px; font-size: 15px; font-weight: 600; color: var(--muted); cursor: pointer; }
 .draft-tabs button.on { background: #fff; color: var(--ink); box-shadow: 0 1px 3px rgba(17, 26, 38, .12); }
 .draft-body { position: relative; }
-.draft-text { margin: 0; padding: 12px 14px; font: inherit; font-size: 15px; line-height: 1.6; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; max-height: 9.6em; overflow: hidden; }
-.draft.open .draft-text { max-height: none; }
-.draft:not(.open) .draft-body::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 36px; background: linear-gradient(transparent, #fff); pointer-events: none; }
-.draft-foot { display: flex; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); background: #fafbfc; }
+.draft-text { display: block; width: 100%; box-sizing: border-box; margin: 0; padding: 12px 14px; border: 0; outline: none; resize: vertical; background: #fff; color: inherit; font: inherit; font-size: 15px; line-height: 1.6; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; height: 10.5em; overflow-y: auto; }
+.draft-text:focus { background: #fffdf3; box-shadow: inset 0 0 0 2px #f2c94c; }
+.draft.open .draft-text { overflow-y: hidden; }
+.draft-edited, .draft-error { margin: 0; padding: 4px 14px 8px; font-size: 13px; color: var(--muted); }
+.draft-error { color: #c0392b; }
+.draft-foot { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); background: #fafbfc; }
 .draft-foot .spacer { flex: 1; }
 .draft-wait { margin: 0; font-size: 15px; color: var(--muted); background: #f6f7f9; border-radius: 10px; padding: 10px 12px; }
 .post-actions { display: flex; flex-wrap: wrap; gap: 8px; }

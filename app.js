@@ -397,7 +397,8 @@ function startRealtime() {
       clearTimeout(startRealtime.inboxTimer);
       startRealtime.inboxTimer = setTimeout(function () {
         refreshInboxCount();
-        if (state.view === 'inbox' && !$('#sheet').open) render();
+        // 접수함에서 초안을 고치는 중이면 다시 그리지 않는다 (고친 내용이 사라지지 않게)
+        if (state.view === 'inbox' && !$('#sheet').open && !inboxEditing()) render();
       }, 800);
     })
     .subscribe();
@@ -832,6 +833,12 @@ function inboxCountFor(tabId) {
   if (tabId === 'all') return state.allowedIds.reduce(function (s, id) { return s + (state.inboxCounts[id] || 0); }, 0);
   return state.inboxCounts[tabId] || 0;
 }
+// 접수함에서 초안을 고치는 중인지 (저장하지 않은 수정이 있거나 입력칸에 커서가 있음)
+function inboxEditing() {
+  if (state.view !== 'inbox') return false;
+  var el = document.activeElement;
+  return !!state.inboxDirty || !!(el && el.classList && el.classList.contains('draft-text'));
+}
 // 메뉴와 매장 탭의 답변 대기 숫자
 async function refreshInboxCount() {
   var res = await db.from('board_posts').select('store_id').eq('status', 'open');
@@ -867,6 +874,8 @@ function postHtml(p) {
   var s = store(p.store_id);
   var weekend = p.visit_date && dayInfo(p.visit_date).weekend;
   var drafts = p.drafts || [];
+  var edit = p._edit || drafts.map(function (d) { return d.text; });
+  var changed = edit.some(function (t, i) { return t !== drafts[i].text; });
   var notice = p.last_notice ? (NOTICE_LABEL[p.last_notice.kind] || p.last_notice.kind) + ' ' + (NOTICE_STATUS[p.last_notice.status] || p.last_notice.status) + ' · ' + shortDateTime(p.last_notice.at) : '';
   return '<article class="post" style="--store:' + esc(s.color) + '" data-id="' + esc(p.id) + '">' +
     '<div class="post-head">' +
@@ -886,9 +895,13 @@ function postHtml(p) {
       (notice ? '<span class="muted">' + esc(notice) + '</span>' : '') + '</div>' : '') +
     (drafts.length ? '<div class="draft">' +
       '<div class="draft-tabs">' + drafts.map(function (d, i) { return '<button type="button" data-tab="' + i + '" class="' + (i === 0 ? 'on' : '') + '">' + esc(d.label || '답변') + '</button>'; }).join('') + '</div>' +
-      '<div class="draft-body"><pre class="draft-text">' + esc(drafts[0].text) + '</pre></div>' +
-      '<div class="draft-foot"><button type="button" class="btn small" data-act="expand">전체 보기</button><span class="spacer"></span>' +
-      '<button type="button" class="btn small primary" data-act="copy">답변 복사</button></div></div>'
+      '<div class="draft-body"><textarea class="draft-text" spellcheck="false" aria-label="답변 초안">' + esc(edit[0]) + '</textarea></div>' +
+      '<p class="draft-edited"' + (p.drafts_edited_at ? '' : ' hidden') + '>' + (p.drafts_edited_at ? esc((p.drafts_edited_by || '직원') + ' 수정 · ' + shortDateTime(p.drafts_edited_at)) : '') + '</p>' +
+      (p.reply_error ? '<p class="draft-error">댓글 등록 실패: ' + esc(p.reply_error) + '</p>' : '') +
+      '<div class="draft-foot"><button type="button" class="btn small" data-act="expand">전체 보기</button>' +
+      '<button type="button" class="btn small" data-act="save"' + (changed ? '' : ' disabled') + '>수정 저장</button><span class="spacer"></span>' +
+      '<button type="button" class="btn small" data-act="copy">복사</button>' +
+      '<button type="button" class="btn small primary" data-act="reply">홈페이지에 댓글 등록</button></div></div>'
       : '<p class="draft-wait">답변 초안을 만드는 중입니다.</p>') +
     '<div class="post-actions">' +
       '<a class="btn small" href="' + esc(p.post_url) + '" target="_blank" rel="noopener">게시글 열기</a>' +
@@ -900,6 +913,7 @@ function postHtml(p) {
 
 async function renderInbox() {
   var main = $('#main');
+  state.inboxDirty = false;
   main.innerHTML = '<div class="inbox-tools">' +
       '<div class="seg" id="kind-seg">' + INBOX_KINDS.map(function (k) {
         return '<button type="button" data-kind="' + k[0] + '" class="' + (state.inboxKind === k[0] ? 'on' : '') + '">' + k[1] + '</button>';
@@ -940,6 +954,46 @@ async function renderInbox() {
   });
   $('#inbox-q').addEventListener('input', function (e) { state.inboxQuery = e.target.value; draw(); });
 
+  // 초안 고치기: 탭마다 고친 글을 p._edit에 들고 있다가 '수정 저장'이나 '댓글 등록' 때 저장한다
+  function edits(p) { return p._edit || (p._edit = p.drafts.map(function (d) { return d.text; })); }
+  function curTab(draft) { return Number(draft.dataset.cur || 0); }
+  function syncEdit(p, draft) { edits(p)[curTab(draft)] = $('.draft-text', draft).value; }
+  function dirty(p) { return !!p._edit && p._edit.some(function (t, i) { return t !== p.drafts[i].text; }); }
+  function fit(draft) {
+    var ta = $('.draft-text', draft);
+    ta.style.height = '';
+    if (draft.classList.contains('open')) ta.style.height = (ta.scrollHeight + 4) + 'px';
+  }
+  function markDirty(p, card) {
+    var save = $('[data-act="save"]', card);
+    if (save) save.disabled = !dirty(p);
+    state.inboxDirty = posts.some(dirty);
+  }
+  async function saveDrafts(p, card) {
+    var draft = $('.draft', card);
+    syncEdit(p, draft);
+    var next = p.drafts.map(function (d, i) { return Object.assign({}, d, { text: p._edit[i] }); });
+    var res = await db.rpc('inbox_save_drafts', { p_id: p.id, p_drafts: next });
+    if (res.error) throw res.error;
+    p.drafts = res.data.drafts;
+    p.drafts_edited_at = res.data.drafts_edited_at;
+    p.drafts_edited_by = res.data.drafts_edited_by;
+    p._edit = null;
+    var edited = $('.draft-edited', card);
+    edited.hidden = false;
+    edited.textContent = (p.drafts_edited_by || '직원') + ' 수정 · ' + shortDateTime(p.drafts_edited_at);
+    markDirty(p, card);
+  }
+  list.addEventListener('input', function (e) {
+    if (!e.target.classList.contains('draft-text')) return;
+    var card = e.target.closest('.post');
+    var p = posts.find(function (x) { return x.id === card.dataset.id; });
+    var draft = $('.draft', card);
+    syncEdit(p, draft);
+    markDirty(p, card);
+    fit(draft);
+  });
+
   list.addEventListener('click', async function (e) {
     var b = e.target.closest('button');
     var card = e.target.closest('.post');
@@ -947,17 +1001,54 @@ async function renderInbox() {
     var p = posts.find(function (x) { return x.id === card.dataset.id; });
     var draft = $('.draft', card);
     if (b.dataset.tab) {
+      syncEdit(p, draft);
+      draft.dataset.cur = b.dataset.tab;
       $all('.draft-tabs button', draft).forEach(function (x) { x.classList.toggle('on', x === b); });
-      $('.draft-text', draft).textContent = p.drafts[Number(b.dataset.tab)].text;
+      $('.draft-text', draft).value = edits(p)[Number(b.dataset.tab)];
+      fit(draft);
       return;
     }
     var act = b.dataset.act;
     if (act === 'expand') {
       draft.classList.toggle('open');
       b.textContent = draft.classList.contains('open') ? '접기' : '전체 보기';
+      fit(draft);
     }
     if (act === 'copy') {
-      copyText($('.draft-text', draft).textContent).then(function () { toast('답변을 복사했습니다. 홈페이지 댓글에 붙여 넣으세요.'); }, fail);
+      copyText($('.draft-text', draft).value).then(function () { toast('답변을 복사했습니다.'); }, fail);
+    }
+    if (act === 'save') {
+      b.disabled = true;
+      try { await saveDrafts(p, card); toast('수정한 초안을 저장했습니다.'); }
+      catch (err) { markDirty(p, card); fail(err); }
+    }
+    if (act === 'reply') {
+      syncEdit(p, draft);
+      var cur = curTab(draft);
+      var text = (edits(p)[cur] || '').trim();
+      if (!text) return toast('답변 내용이 비어 있습니다.');
+      var label = p.drafts[cur].label || '답변';
+      if (!confirm(store(p.store_id).name + ' 홈페이지 ' + (p.name || '') + '님 글에 [' + label + '] 내용을 관리자 댓글로 등록합니다.\n등록하면 손님에게 바로 보입니다. 진행할까요?')) return;
+      b.disabled = true;
+      b.textContent = '등록 중...';
+      try {
+        if (dirty(p)) await saveDrafts(p, card);
+        var res = await db.functions.invoke('inbox-reply', { body: { post_id: p.id, text: text } });
+        if (res.error) {
+          var msg = res.error.message;
+          try { var body = await res.error.context.json(); msg = body.error || msg; } catch (x) { /* 응답 본문 없음 */ }
+          throw new Error(msg);
+        }
+        posts = posts.filter(function (x) { return x !== p; });
+        state.inboxDirty = posts.some(dirty);
+        draw();
+        refreshInboxCount();
+        toast((p.name || '손님') + '님 글에 댓글을 등록했습니다.');
+      } catch (err) {
+        b.disabled = false;
+        b.textContent = '홈페이지에 댓글 등록';
+        fail(err);
+      }
     }
     if (act === 'book') {
       if (p.reservation_id) {
