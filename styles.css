@@ -256,6 +256,51 @@ label > .stepper { align-self: flex-start; }
 
 .toast { position: fixed; left: 50%; bottom: 100px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 12px 18px; border-radius: 12px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 50; max-width: 90vw; font-size: 16px; }
 .toast.show { opacity: 1; }
+.toast.show { pointer-events: auto; }
+.toast-undo { margin-left: 12px; border: 0; background: none; color: #9cc3ff; font-weight: 700; cursor: pointer; font-size: 16px; }
+
+/* 접수함: 홈페이지 견적신청·예약확인 글과 답변 초안 */
+.inbox-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 14px; }
+.seg { display: inline-flex; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 3px; gap: 2px; }
+.seg button { border: 0; background: none; padding: 8px 14px; border-radius: 9px; font-size: 16px; font-weight: 600; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.seg button.on { background: var(--ink); color: #fff; }
+.inbox-tools input[type=search] { flex: 1 1 220px; max-width: 360px; font-size: 16px; }
+.sync-line { font-size: 14px; color: var(--muted); }
+.sync-line b { color: var(--ink); }
+.post-list { display: grid; gap: 12px; }
+.post { background: var(--card); border-radius: var(--radius); border-left: 6px solid var(--store); padding: 14px 18px; display: grid; gap: 10px; }
+.post-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.post-head .spacer { flex: 1; }
+.post-head .break { display: none; }
+.post-name { font-size: 20px; font-weight: 700; }
+.post-date { font-size: 17px; font-weight: 700; }
+.post-date.weekend { color: #b3261e; }
+.post-time { font-size: 14px; color: var(--muted); white-space: nowrap; }
+.kind { font-size: 13px; font-weight: 700; padding: 3px 10px; border-radius: 999px; white-space: nowrap; }
+.kind.quote { background: #e8f0fc; color: #173e78; }
+.kind.reserve { background: #fdf0e1; color: #7a4100; }
+.post-facts { display: flex; flex-wrap: wrap; gap: 6px; }
+.post-memo { font-size: 15px; background: #f6f7f9; border-radius: 8px; padding: 6px 10px; white-space: pre-wrap; }
+.checks-box { background: #fff3dc; border-radius: 10px; padding: 8px 12px; font-size: 15px; }
+.checks-box b { display: block; font-size: 13px; color: #6b4700; margin-bottom: 2px; }
+.checks-box ul { margin: 0; padding-left: 18px; }
+.linked { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 15px; background: var(--accent-soft); border-radius: 10px; padding: 8px 12px; }
+.linked .muted { font-size: 14px; }
+.draft { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.draft-tabs { display: flex; gap: 2px; background: #f3f5f8; padding: 4px; overflow-x: auto; scrollbar-width: none; }
+.draft-tabs button { flex: none; border: 0; background: none; padding: 7px 14px; border-radius: 8px; font-size: 15px; font-weight: 600; color: var(--muted); cursor: pointer; }
+.draft-tabs button.on { background: #fff; color: var(--ink); box-shadow: 0 1px 3px rgba(17, 26, 38, .12); }
+.draft-body { position: relative; }
+.draft-text { margin: 0; padding: 12px 14px; font: inherit; font-size: 15px; line-height: 1.6; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; max-height: 9.6em; overflow: hidden; }
+.draft.open .draft-text { max-height: none; }
+.draft:not(.open) .draft-body::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 36px; background: linear-gradient(transparent, #fff); pointer-events: none; }
+.draft-foot { display: flex; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); background: #fafbfc; }
+.draft-foot .spacer { flex: 1; }
+.draft-wait { margin: 0; font-size: 15px; color: var(--muted); background: #f6f7f9; border-radius: 10px; padding: 10px 12px; }
+.post-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.post-actions a { text-decoration: none; color: var(--ink); display: inline-flex; align-items: center; }
+.post-actions .hide-btn { margin-left: auto; color: var(--muted); }
+.store-tabs .count { background: #e5484d; }
 
 /* 태블릿: 카드 두 줄 */
 @media (max-width: 1000px) {
@@ -313,6 +358,22 @@ label > .stepper { align-self: flex-start; }
   .price-table th, .price-table td { white-space: normal; padding: 8px 3px; word-break: keep-all; }
   .price-table th:first-child { width: 58px; }
   .price-table input { padding: 8px 4px; font-size: 15px; text-align: right; }
+  .inbox-tools { gap: 8px; }
+  .seg { width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .seg button { flex: 1; padding: 8px 6px; font-size: 15px; }
+  .inbox-tools input[type=search] { max-width: none; }
+  .post { padding: 12px; border-left-width: 5px; }
+  .post-name { font-size: 18px; }
+  .post-date { font-size: 16px; }
+  /* 휴대폰 첫 줄: [매장 · 종류 · 작성 시각] / [이름 · 이용일] */
+  .post-head .post-time { order: 2; margin-left: auto; }
+  .post-head .break { display: block; order: 3; flex-basis: 100%; height: 0; }
+  .post-head .post-name { order: 4; }
+  .post-head .post-date { order: 5; }
+  .post-head .spacer { display: none; }
+  .post-actions .btn { flex: 1 1 auto; justify-content: center; }
+  .post-actions .hide-btn { flex: 0 0 auto; }
+  .bottom-nav .count { margin-left: 2px; min-width: 18px; line-height: 18px; font-size: 12px; padding: 0 5px; }
 }
 
 /* 작은 휴대폰 */
