@@ -922,9 +922,11 @@ async function renderInbox() {
       '<span class="sync-line" id="sync-line"></span>' +
     '</div>' +
     '<div class="post-list" id="inbox-list"><p class="empty">불러오는 중...</p></div>';
+  // 목록 칸은 불러오기 전에 잡아 둔다. 불러오는 사이 화면을 다시 그리면 이 칸이 사라지므로 아래에서 멈추고,
+  // 새로 그린 목록에 클릭 처리가 두 번 붙지 않는다 (두 번 붙으면 '전체 보기'가 펼쳤다 바로 접힘)
+  var list = $('#inbox-list');
   var results = await Promise.all([db.rpc('inbox_list'), db.from('board_sync').select('*')]);
   if (results[0].error) throw results[0].error;
-  var list = $('#inbox-list');
   if (!list.isConnected) return;
   var posts = results[0].data || [];
   var ids = storeIdsForQuery();
@@ -994,6 +996,20 @@ async function renderInbox() {
     fit(draft);
   });
 
+  // 예약 등록 화면 열기: 이미 등록한 예약이 있으면 그 예약, 없으면 글 내용을 채운 새 예약
+  async function openBooking(p) {
+    if (p.reservation_id) {
+      var found = await db.from('reservations').select('*').eq('id', p.reservation_id).single();
+      if (found.error) return fail(found.error);
+      return openEditor(found.data);
+    }
+    if (p.register_link && p.register_link.indexOf('#new?') >= 0) {
+      return openPrefill(new URLSearchParams(p.register_link.slice(p.register_link.indexOf('#new?') + 5)));
+    }
+    return openEditor(null, { store_id: p.store_id, name: p.name || '', phone: p.phone || '', visit_date: p.visit_date || todayKST(),
+      memo: p.memo || null, source: 'homepage', homepage_url: p.post_url });
+  }
+
   list.addEventListener('click', async function (e) {
     var b = e.target.closest('button');
     var card = e.target.closest('.post');
@@ -1043,7 +1059,10 @@ async function renderInbox() {
         state.inboxDirty = posts.some(dirty);
         draw();
         refreshInboxCount();
-        toast((p.name || '손님') + '님 글에 댓글을 등록했습니다.');
+        // 댓글을 달면 바로 예약 등록으로 이어간다 (직원이 확인하고 저장)
+        var next = p.reservation_id ? '이미 등록된 예약이 있습니다. 예약을 열어 볼까요?' : '이어서 예약을 등록할까요?';
+        if (confirm((p.name || '손님') + '님 글에 댓글을 등록했습니다.\n\n' + next)) await openBooking(p);
+        else toast((p.name || '손님') + '님 글에 댓글을 등록했습니다.');
       } catch (err) {
         b.disabled = false;
         b.textContent = '홈페이지에 댓글 등록';
@@ -1051,16 +1070,7 @@ async function renderInbox() {
       }
     }
     if (act === 'book') {
-      if (p.reservation_id) {
-        var found = await db.from('reservations').select('*').eq('id', p.reservation_id).single();
-        if (found.error) return fail(found.error);
-        return openEditor(found.data);
-      }
-      if (p.register_link && p.register_link.indexOf('#new?') >= 0) {
-        return openPrefill(new URLSearchParams(p.register_link.slice(p.register_link.indexOf('#new?') + 5)));
-      }
-      return openEditor(null, { store_id: p.store_id, name: p.name || '', phone: p.phone || '', visit_date: p.visit_date || todayKST(),
-        memo: p.memo || null, source: 'homepage', homepage_url: p.post_url });
+      return openBooking(p);
     }
     if (act === 'hide') {
       var res = await db.rpc('inbox_hide', { p_id: p.id, p_hidden: true });
