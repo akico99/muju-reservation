@@ -346,7 +346,8 @@ async function openPrefillFromHash() {
   }
   return openPrefill(params);
 }
-async function openPrefill(params) {
+// opts.lessonSms: 국가대표 강습 신청 글이면 '(국대전용)강습 입금 요청 문자 보내기'를 처음부터 체크한다 (접수함에서 열 때)
+async function openPrefill(params, opts) {
   var prefill = prefillFromParams(params);
   if (prefill.homepage_url) {
     var found = await db.from('reservations').select('*').eq('homepage_url', prefill.homepage_url).is('deleted_at', null).limit(1);
@@ -356,7 +357,8 @@ async function openPrefill(params) {
       return openEditor(found.data[0]);
     }
   }
-  openEditor(null, prefill);
+  var lessonSms = !!(opts && opts.lessonSms) && Number(prefill.store_id) === NATIONAL_STORE_ID && (prefill.lessons || []).length > 0;
+  openEditor(null, prefill, { lessonSms: lessonSms });
 }
 window.addEventListener('hashchange', function () { if (state.me) openPrefillFromHash(); });
 
@@ -1101,7 +1103,8 @@ async function renderInbox() {
       return openEditor(found.data);
     }
     if (p.register_link && p.register_link.indexOf('#new?') >= 0) {
-      return openPrefill(new URLSearchParams(p.register_link.slice(p.register_link.indexOf('#new?') + 5)));
+      // 국가대표 강습 신청 글은 강습 입금 요청 문자를 기본으로 체크해서 연다
+      return openPrefill(new URLSearchParams(p.register_link.slice(p.register_link.indexOf('#new?') + 5)), { lessonSms: true });
     }
     return openEditor(null, { store_id: p.store_id, name: p.name || '', phone: p.phone || '', visit_date: p.visit_date || todayKST(),
       memo: p.memo || null, source: 'homepage', homepage_url: p.post_url });
@@ -1543,7 +1546,7 @@ function lessonRow(l) {
     '<button type="button" class="btn small danger" data-remove-lesson>삭제</button></div>';
 }
 
-async function openEditor(existing, prefill) {
+async function openEditor(existing, prefill, opts) {
   var r = existing ? Object.assign({}, existing) : Object.assign({
     store_id: state.storeFilter !== 'all' ? Number(state.storeFilter) : state.allowedIds[0],
     visit_date: state.view === 'day' ? state.from : todayKST(), visit_time: '시간 미정', source: 'staff'
@@ -1593,7 +1596,7 @@ async function openEditor(existing, prefill) {
         }).join('') + '</div>' +
         '<div id="lessons">' + (nolLessons(r).length ? nolLessons(r) : lessonsFromText(r.lesson)).map(lessonRow).join('') + '</div>' +
         (r.lesson && !nolLessons(r).length && existing ? '<p class="muted">예전 사이트 기록: ' + esc(r.lesson) + '</p>' : '') +
-        '<div class="checks" id="lesson-sms-row"><label><input type="checkbox" name="lesson_sms"> (국대전용)강습 입금 요청 문자 보내기</label>' +
+        '<div class="checks" id="lesson-sms-row"><label><input type="checkbox" name="lesson_sms"' + (!existing && opts && opts.lessonSms ? ' checked' : '') + '> (국대전용)강습 입금 요청 문자 보내기</label>' +
           '<span class="lesson-sms-note" id="lesson-sms-note"></span></div>' +
       '</section>' +
       // [객실 기능 보관] 리조트 객실 칸 (다시 쓸 때 index.html의 room-prices.js도 함께 살린다)
