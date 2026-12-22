@@ -165,6 +165,9 @@ select.dep option { background: #fff; color: var(--ink); font-weight: 500; }
 .dep.partial { background-color: #f6c343; color: #3a2a00; }
 .dep.paid { background-color: #1f8a46; color: #fff; }
 .dep.lesson { background-color: #6d4fc2; color: #fff; }
+/* 국가대표 강습 입금 요청 문자: 보낼 금액 또는 보낼 수 없는 까닭 */
+.lesson-sms-note { font-size: 15px; font-weight: 700; color: var(--accent); }
+.lesson-sms-note.warn { color: var(--danger); }
 .dep.npay { background-color: #03b85a; color: #fff; }
 .dep.cancel { background-color: #8a939e; color: #fff; }
 select.dep.partial { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%233a2a00' stroke-width='2'/%3E%3C/svg%3E"); }

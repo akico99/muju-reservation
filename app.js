@@ -6,6 +6,10 @@ var SUPABASE_URL = 'https://ffreclgubmxdznubedam.supabase.co';
 var SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZmcmVjbGd1Ym14ZHpudWJlZGFtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg3NDI2OTIsImV4cCI6MjA5NDMxODY5Mn0.PLb2oy5u5qd7lqFOlbr4UJDIk2okxy3OJZkE1sW6FLY';
 var STAFF_EMAIL_DOMAIN = 'staff.nolleowaski.com';
 var NOLLEOWA_STORE_ID = 4;
+var NATIONAL_STORE_ID = 1;
+// 국가대표 강습 입금 요청 문자: 강습료(1팀 170,000원 × 팀 수) + 예약금 50,000원
+var LESSON_TEAM_FEE = 170000;
+var LESSON_DEPOSIT = 50000;
 var IDLE_LOGOUT_MS = 3 * 60 * 60 * 1000;   // 3시간 동안 사용이 없으면 로그아웃
 var LIFT_TYPES = [['3h', '3시간권'], ['4h', '4시간권'], ['6h', '6시간권']];
 // 인원 정보 한 줄에서 고르는 권종. 'none'은 리프트권 없이 오는 인원 (nolift_adult, nolift_child 칸)
@@ -102,7 +106,7 @@ function storeTag(id) {
 function isNolleowa(storeId) { return Number(storeId) === NOLLEOWA_STORE_ID; }
 // 국가대표·스카이·초이스 중 문자 발신번호가 설정된 매장 (미입금으로 등록 → 입금 안내, 미입금 → 예약 완료 등으로 변경 → 예약 완료 안내)
 function storeSmsOn(storeId) { return !isNolleowa(storeId) && !!store(storeId).sms_sender; }
-// 미입금에서 이 상태로 바뀌면 예약 완료 안내 문자가 나간다 ('입금'은 예전 기록에만 남은 상태, '강습예약완료'는 문자를 보내지 않음)
+// 미입금에서 이 상태로 바뀌면 예약 완료 안내 문자가 나간다 ('입금'은 예전 기록에만 남은 상태, 'SB예약완료'는 문자를 보내지 않음)
 var CONFIRM_FROM_UNPAID = ['예약 완료', '부분입금', '입금', 'Npay'];
 // 이 상태 변경으로 예약 완료 안내 문자가 나가는가. 스카이는 예약금이 없어 '예약 완료'로 등록·변경할 때도 나간다 (before가 없으면 새 등록)
 function sendsConfirmSms(storeId, before, after) {
@@ -116,13 +120,13 @@ function smsBytes(text) {
   for (var i = 0; i < text.length; i += 1) n += text.charCodeAt(i) <= 0x7f ? 1 : 2;
   return n;
 }
-// 예약상태별 색: 미입금 빨강, 부분입금 노랑, 입금·예약 완료 초록, 강습예약완료 보라, Npay 네이버 초록, 취소 회색
+// 예약상태별 색: 미입금 빨강, 부분입금 노랑, 입금·예약 완료 초록, SB예약완료 보라, Npay 네이버 초록, 취소 회색
 var DEPOSIT_CLASS = {
   '미입금': 'unpaid', '예약 신청(미입금)': 'unpaid',
   '예약 완료(미입금)': 'deposit',
   '부분입금': 'partial',
   '입금': 'paid', '예약 완료': 'paid',
-  '강습예약완료': 'lesson',
+  'SB예약완료': 'lesson',
   'Npay': 'npay',
   '취소': 'cancel'
 };
@@ -198,6 +202,26 @@ var LESSON_SLOT_LABEL = { am: '오전', pm: '오후', night: '야간' };
 var LESSON_SPORT_LABEL = { ski: '스키', board: '보드' };
 function lessonKind(l) { return (LESSON_SLOT_LABEL[l.slot] || l.slot) + (LESSON_SPORT_LABEL[l.sport] || l.sport); }
 function lessonLabel(l, withLevel) { return lessonKind(l) + (withLevel && l.level ? ' Lv' + l.level : '') + ' ' + l.people + '명'; }
+// 국가대표 강습 입금 요청 문자 본문: 강습 팀 수 × 170,000원 + 예약금 50,000원과 입금 계좌
+function lessonSmsText(r, lessons, s) {
+  var fee = LESSON_TEAM_FEE * lessons.length;
+  return [
+    '[' + s.name + '스키샵] 강습료·예약금 입금 안내',
+    r.name + '님, 예약 신청 감사합니다.',
+    '',
+    '■ 이용일: ' + dateLabel(r.visit_date),
+    '■ 강습: ' + lessons.map(function (l) { return lessonLabel(l, false); }).join(', ') + ' (' + lessons.length + '팀)',
+    '■ 강습료: ' + won(fee) + '원 (1팀 ' + won(LESSON_TEAM_FEE) + '원)',
+    '■ 예약금: ' + won(LESSON_DEPOSIT) + '원',
+    '■ 입금하실 금액: ' + won(fee + LESSON_DEPOSIT) + '원',
+    '',
+    '■ 입금계좌',
+    String(s.sms_account || '').trim(),
+    '',
+    '입금이 확인되면 예약이 확정됩니다.',
+    s.sms_contact ? '문의 ' + s.sms_contact : ''
+  ].join('\n').trim();
+}
 // 강습: 팀 목록(lessons)이 있으면 그것을, 없으면 예전 사이트의 강습 글자(lesson)를 보여 준다
 function lessonText(r) {
   var list = nolLessons(r);
@@ -1569,7 +1593,8 @@ async function openEditor(existing, prefill) {
         }).join('') + '</div>' +
         '<div id="lessons">' + (nolLessons(r).length ? nolLessons(r) : lessonsFromText(r.lesson)).map(lessonRow).join('') + '</div>' +
         (r.lesson && !nolLessons(r).length && existing ? '<p class="muted">예전 사이트 기록: ' + esc(r.lesson) + '</p>' : '') +
-        '<div class="checks"><label><input type="checkbox" name="lesson_paid"' + (r.lesson_paid ? ' checked' : '') + '> 강습료 입금 완료</label></div>' +
+        '<div class="checks" id="lesson-sms-row"><label><input type="checkbox" name="lesson_sms"> (국대전용)강습 입금 요청 문자 보내기</label>' +
+          '<span class="lesson-sms-note" id="lesson-sms-note"></span></div>' +
       '</section>' +
       // [객실 기능 보관] 리조트 객실 칸 (다시 쓸 때 index.html의 room-prices.js도 함께 살린다)
       // '<section class="panel"><h3>리조트 객실 <span class="muted">렌탈 금액과 따로 관리</span></h3>' +
@@ -1633,8 +1658,44 @@ async function openEditor(existing, prefill) {
     sheet.classList.toggle('is-nol', nol);
     var notifyRow = $('#notify-row', sheet);
     if (notifyRow) notifyRow.hidden = !(nol || storeSmsOn(sid));
+    // 강습 입금 요청 문자는 국가대표만
+    $('#lesson-sms-row', sheet).hidden = sid !== NATIONAL_STORE_ID;
+    if (sid !== NATIONAL_STORE_ID) field('lesson_sms').checked = false;
     syncNotice();
     syncPrice();
+  }
+  // 강습 입금 요청 문자를 보내기로 체크했는가 (국가대표에서만 보임)
+  function lessonSmsChecked() { return !$('#lesson-sms-row', sheet).hidden && field('lesson_sms').checked; }
+  function lessonTeamCount() { return $all('#lessons .lesson-row', sheet).length; }
+  // 체크했을 때 보낼 금액, 또는 보낼 수 없는 까닭을 체크 옆에 보여 준다
+  function syncLessonSms() {
+    var note = $('#lesson-sms-note', sheet);
+    var teams = lessonTeamCount();
+    var text = '';
+    if (lessonSmsChecked()) {
+      if (field('deposit_status').value !== '미입금') text = '예약상태가 미입금일 때만 보낼 수 있습니다.';
+      else if (!teams) text = '강습 팀을 추가하세요.';
+      else text = '강습 ' + teams + '팀 × ' + won(LESSON_TEAM_FEE) + '원 + 예약금 ' + won(LESSON_DEPOSIT) + '원 = ' + won(LESSON_TEAM_FEE * teams + LESSON_DEPOSIT) + '원';
+    }
+    note.textContent = text;
+    note.classList.toggle('warn', /미입금일 때만|추가하세요/.test(text));
+  }
+  // 저장 전에 확인: 보낼 수 없으면 까닭을 돌려준다 (예약 저장도 멈춘다)
+  function lessonSmsProblem(sid, status, teams, phone) {
+    var s = store(sid);
+    if (status !== '미입금') return '강습 입금 요청 문자는 예약상태가 미입금일 때만 보낼 수 있습니다.\n예약상태를 미입금으로 바꾸거나 체크를 풀어 주세요.';
+    if (!teams) return '강습 팀이 없습니다. 강습을 추가한 뒤 보내 주세요.';
+    if (!/^01[016789]\d{7,8}$/.test(digits(phone))) return '휴대폰 번호가 없어 강습 입금 요청 문자를 보낼 수 없습니다.';
+    if (!s.sms_sender || !String(s.sms_account || '').trim()) return s.name + ' 문자 발신번호나 입금 계좌가 설정되지 않았습니다 (설정 > 안내 문자).';
+    return '';
+  }
+  // 예약을 저장한 뒤 보낸다. 문자만 실패하면 예약은 그대로 두고 알려 준다 (다시 저장해서 예약이 두 번 생기지 않게)
+  async function sendLessonSms(id, row, lessons) {
+    var res = await db.rpc('send_staff_sms', { p_ids: [id], p_text: lessonSmsText(row, lessons, store(row.store_id)) });
+    if (res.error || !res.data || !res.data.queued) {
+      return alert('예약은 저장했지만 강습 입금 요청 문자를 보내지 못했습니다.' + (res.error ? '\n' + res.error.message : ''));
+    }
+    toast(row.name + '님께 강습 입금 요청 문자를 보냈습니다.');
   }
   function syncNotice() {
     field('deposit_status').className = 'dep ' + depClass(field('deposit_status').value);
@@ -1642,7 +1703,9 @@ async function openEditor(existing, prefill) {
     var next = field('deposit_status').value;
     var msg = '';
     var sid = currentStore();
-    if (isNolleowa(sid)) {
+    if (lessonSmsChecked() && next === '미입금') {
+      msg = '저장하면 고객에게 강습 입금 요청 문자(강습료 + 예약금 50,000원)가 나갑니다.' + (existing ? '' : ' 계좌를 함께 안내하므로 입금 안내 문자는 따로 보내지 않습니다.');
+    } else if (isNolleowa(sid)) {
       if (existing && next !== existing.deposit_status && next === '예약 완료') msg = '저장하면 고객에게 예약 확정 안내(알림톡)가 나갑니다.';
       if (existing && next !== existing.deposit_status && next === '취소') msg = '저장하면 고객에게 취소 안내(알림톡)가 나갑니다.';
     } else if (storeSmsOn(sid) && existing && sendsConfirmSms(sid, existing.deposit_status, next)) {
@@ -1653,6 +1716,7 @@ async function openEditor(existing, prefill) {
     }
     box.textContent = msg;
     box.hidden = !msg;
+    syncLessonSms();
   }
   // [객실 기능 보관] 객실 금액: 요금표로 자동 계산. 직원이 금액을 직접 고치면 그 값을 유지한다.
   // var roomPriceDirty = !!(existing && existing.room_price != null);
@@ -1719,7 +1783,7 @@ async function openEditor(existing, prefill) {
       peopleRow.classList.toggle('is-none', e.target.value === 'none');
       if (e.target.value === 'none') $('[data-p=comb]', peopleRow).checked = false;
     }
-    if (e.target.name === 'deposit_status' || e.target.name === 'send_notice') syncNotice();
+    if (e.target.name === 'deposit_status' || e.target.name === 'send_notice' || e.target.name === 'lesson_sms') syncNotice();
     // [객실 기능 보관]
     // if (e.target.name === 'room_price') roomPriceDirty = e.target.value !== '';
     // if (e.target.name && (e.target.name.indexOf('room_') === 0 || e.target.name === 'visit_date')) syncRoom();
@@ -1735,10 +1799,11 @@ async function openEditor(existing, prefill) {
       var k = b.dataset.addLesson.split('|');
       $('#lessons', sheet).insertAdjacentHTML('beforeend', lessonRow({ slot: k[0], sport: k[1], level: 1, people: 1 }));
       lessonsDirty = true;
+      syncLessonSms();
     });
   });
   $('#lessons', sheet).addEventListener('click', function (e) {
-    if (e.target.matches('[data-remove-lesson]')) { e.target.closest('.lesson-row').remove(); lessonsDirty = true; }
+    if (e.target.matches('[data-remove-lesson]')) { e.target.closest('.lesson-row').remove(); lessonsDirty = true; syncLessonSms(); }
   });
   $('#lessons', sheet).addEventListener('change', function () { lessonsDirty = true; });
 
@@ -1823,7 +1888,12 @@ async function openEditor(existing, prefill) {
       row.lessons = lessons;
       row.lesson = isNolleowa(sid) ? null : (lessons.map(function (l) { return lessonLabel(l, false); }).join(', ') || null);
     }
-    row.lesson_paid = field('lesson_paid').checked && (lessons.length > 0 || !!(existing && existing.lesson));
+    // 국가대표 강습 입금 요청 문자: 미입금 상태가 아니거나 보낼 수 없으면 경고하고 저장하지 않는다
+    var lessonSms = lessonSmsChecked();
+    if (lessonSms) {
+      var problem = lessonSmsProblem(sid, row.deposit_status, lessons.length, row.phone);
+      if (problem) return alert(problem);
+    }
     // [객실 기능 보관] 객실 칸 저장
     // ROOM_TYPES.forEach(function (t) { row['room_' + t[0]] = num('room_' + t[0]); });
     // var hasRoom = row.room_silver + row.room_gold + row.room_royal > 0;
@@ -1834,6 +1904,7 @@ async function openEditor(existing, prefill) {
     var cancelled = row.deposit_status === '취소';
     var btn = $('button[type=submit]', sheet);
     btn.disabled = true;
+    var savedId = existing ? existing.id : null;
     try {
       if (existing) {
         if (!(await confirmStatusChange(sid, existing.deposit_status, row.deposit_status))) return;
@@ -1852,7 +1923,8 @@ async function openEditor(existing, prefill) {
         row.homepage_url = r.homepage_url || null;
         row.checked_at = new Date().toISOString();
         row.checked_by = state.me.name;
-        var silent = (isNolleowa(sid) || storeSmsOn(sid)) && !field('send_notice').checked;
+        // 강습 입금 요청 문자에 계좌가 들어가므로 그때는 입금 안내 문자를 따로 보내지 않는다
+        var silent = (isNolleowa(sid) || storeSmsOn(sid)) && (!field('send_notice').checked || lessonSms);
         if (cancelled) {
           // 처음부터 취소로 등록하면 바로 휴지통에 넣는다 (고객 알림 없음)
           row.deleted_at = new Date().toISOString();
@@ -1863,6 +1935,7 @@ async function openEditor(existing, prefill) {
           row.deleted_at = new Date().toISOString();
           var ins = await db.from('reservations').insert(row).select('id').single();
           if (ins.error) throw ins.error;
+          savedId = ins.data.id;
           var back = await db.from('reservations').update({ deleted_at: null }).eq('id', ins.data.id);
           if (back.error) throw back.error;
         } else {
@@ -1878,6 +1951,7 @@ async function openEditor(existing, prefill) {
           renderStoreTabs();
         }
       }
+      if (lessonSms) await sendLessonSms(savedId, row, lessons);
       sheet.close();
     } catch (err) {
       fail(err);
