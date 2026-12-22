@@ -453,16 +453,22 @@ function dateLabel(date) {
   return Number(date.slice(5, 7)) + '월 ' + Number(date.slice(8, 10)) + '일 (' + info.dow + ')';
 }
 
-// 예약 한 건: 시간 | 고객 | 인원·강습 | 예약상태 를 칸으로 나눠 보여 준다. 인원은 리프트권마다 한 줄.
-// opts.selectable: 맨 앞에 선택 체크박스 (날짜별 목록)
-function cardHtml(r, extras, opts) {
-  opts = opts || {};
-  var visits = extras.visits[r.store_id + '|' + r.phone_norm] || 0;
+// 인원·강습 칩: 리프트권마다 한 칩, 리프트권 미필요, 강습
+function itemChips(r, extras) {
   var chips = reservationLines(r, extras).map(function (l) {
     return '<span class="chip lift' + (/통합권$/.test(l.label) ? ' combined' : '') + '">' + esc(l.label) + ' <b>' + esc(peopleText(l.adult, l.child)) + '</b></span>';
   });
   if (r.nolift_adult || r.nolift_child) chips.push('<span class="chip">리프트권 미필요 <b>' + esc(peopleText(r.nolift_adult, r.nolift_child)) + '</b></span>');
   if (lessonText(r)) chips.push('<span class="chip lesson">강습 <b>' + esc(lessonText(r)) + '</b></span>');
+  return chips;
+}
+
+// 예약 한 건: 시간 | 고객 | 인원·강습 | 예약상태 를 칸으로 나눠 보여 준다. 인원은 리프트권마다 한 줄.
+// opts.selectable: 맨 앞에 선택 체크박스 (날짜별 목록)
+function cardHtml(r, extras, opts) {
+  opts = opts || {};
+  var visits = extras.visits[r.store_id + '|' + r.phone_norm] || 0;
+  var chips = itemChips(r, extras);
   // [객실 기능 보관]
   // if (roomCount(r)) chips.push('<span class="chip room">객실 <b>' + esc(roomText(r)) + '</b> <span class="nowrap">' + esc(roomStayText(r)) + '</span>' +
   //   (r.room_paid ? ' <span class="room-pay paid">객실 입금</span>' : ' <span class="room-pay unpaid">객실 미입금</span>') + '</span>');
@@ -1455,6 +1461,7 @@ async function openEditor(existing, prefill) {
       (existing && existing.phone ? '<a class="btn phone-only" href="tel:' + esc(digits(existing.phone)) + '">전화</a>' : '') +
       '<button type="button" class="btn" data-close>닫기</button></div>' +
     '<div class="sheet-body">' +
+      (existing ? '<div id="stay-box"></div>' : '') +
       (prefill && prefill.source && prefill.source !== 'staff' ? '<p class="notice info">' + esc(SOURCE_LABEL[prefill.source] || prefill.source) + '에서 넘어온 내용입니다. 확인 후 저장하세요.' +
         (prefill.homepage_url ? ' <a href="' + esc(prefill.homepage_url) + '" target="_blank" rel="noopener">원문 보기</a>' : '') + '</p>' : '') +
       '<section class="panel">' +
@@ -1685,7 +1692,13 @@ async function openEditor(existing, prefill) {
   syncStore();
   // syncRoom();   // [객실 기능 보관]
   lookupCustomer();
-  if (existing) loadHistory(existing, sheet);
+  // 처음 연 상태를 기억해 두고, 이용 일정에서 다른 날로 넘어갈 때 저장하지 않은 수정이 있는지 확인한다
+  var openedForm = JSON.stringify(Array.from(new FormData(form).entries()));
+  function formChanged() { return liftDirty || lessonsDirty || JSON.stringify(Array.from(new FormData(form).entries())) !== openedForm; }
+  if (existing) {
+    loadHistory(existing, sheet);
+    loadStay(existing, sheet, formChanged);
+  }
 
   var trashBtn = $('#trash-btn', sheet);
   if (trashBtn) trashBtn.addEventListener('click', async function () {
@@ -1809,6 +1822,54 @@ var FIELD_LABEL = {
   room_silver: '실버 객실', room_gold: '골드 객실', room_royal: '로얄 객실', room_check_in: '숙박 시작일', room_nights: '숙박 박수', room_price: '객실 금액', room_paid: '객실료 입금'
 };
 var LOG_HIDDEN = ['phone_norm', 'base_price', 'lift_prices', 'checked_by', 'status', 'cancelled_at', 'cancelled_by', 'helmet_own'];
+
+// 이용 일정: 같은 고객(같은 매장·같은 번호)이 날짜를 이어서 예약했으면 (예: 25·26·27일) 예약 수정 화면 맨 위에 그 날들을 모두 보여 준다.
+// 예약은 날짜마다 한 건씩 저장되므로, 하루도 끊기지 않고 이어지는 날짜까지만 묶는다. 다른 날을 누르면 그날 예약을 연다.
+async function loadStay(r, sheet, formChanged) {
+  var box = $('#stay-box', sheet);
+  if (!box || !r.phone_norm) return;
+  var res = await db.from('reservations').select('*').eq('store_id', r.store_id).eq('phone_norm', r.phone_norm).is('deleted_at', null)
+    .gte('visit_date', addDays(r.visit_date, -31)).lte('visit_date', addDays(r.visit_date, 31))
+    .order('visit_date').order('visit_time');
+  if (res.error) return console.warn(res.error);
+  var dates = Array.from(new Set(res.data.map(function (x) { return x.visit_date; })));
+  var at = dates.indexOf(r.visit_date);
+  if (at < 0) return;
+  var first = at, last = at;
+  while (first > 0 && daysBetween(dates[first - 1], dates[first]) === 1) first--;
+  while (last < dates.length - 1 && daysBetween(dates[last], dates[last + 1]) === 1) last++;
+  var stay = res.data.filter(function (x) { return x.visit_date >= dates[first] && x.visit_date <= dates[last]; });
+  if (stay.length < 2) return;
+  var extras = await loadExtras(stay);
+  if (!box.isConnected) return;
+  var days = last - first + 1;
+  box.innerHTML = '<section class="panel stay"><h3>이용 일정 <span class="stay-range">' + esc(dateLabel(dates[first])) +
+      (days > 1 ? ' ~ ' + esc(dateLabel(dates[last])) + ' · ' + days + '일' : ' · 같은 날 ' + stay.length + '건') + '</span></h3>' +
+    '<div class="stay-list">' + stay.map(function (x) {
+      var here = x.id === r.id;
+      return '<button type="button" class="stay-row' + (here ? ' current' : '') + (isCancelled(x) ? ' cancelled' : '') + '" data-stay-id="' + esc(x.id) + '"' + (here ? ' aria-current="true"' : '') + '>' +
+        '<span class="stay-when"><span class="stay-date' + (dayInfo(x.visit_date).weekend ? ' weekend' : '') + '">' + esc(dateLabel(x.visit_date)) + '</span>' +
+          '<span class="stay-time">' + esc(x.visit_time || '미정') + '</span>' + (here ? '<span class="stay-here">보는 중</span>' : '') + '</span>' +
+        '<span class="stay-items">' + (itemChips(x, extras).join('') || '<span class="muted">항목 없음</span>') + '</span>' +
+        '<span class="dep ' + depClass(x.deposit_status) + '">' + esc(x.deposit_status) + '</span>' +
+      '</button>';
+    }).join('') + '</div>' +
+    '<button type="button" class="btn small" id="stay-all">이 고객 전체 예약 내역</button></section>';
+  function leaveOk(where) {
+    return !formChanged() || confirm('저장하지 않은 수정 내용이 있습니다. 저장하지 않고 ' + where + '(으)로 넘어갈까요?');
+  }
+  $all('[data-stay-id]', box).forEach(function (b) {
+    b.addEventListener('click', function () {
+      var target = stay.find(function (x) { return x.id === b.dataset.stayId; });
+      if (target.id === r.id || !leaveOk(dateLabel(target.visit_date) + ' 예약')) return;
+      openEditor(target, null);
+    });
+  });
+  $('#stay-all', box).addEventListener('click', function () {
+    if (!leaveOk('전체 예약 내역')) return;
+    openCustomer({ name: r.name, phone: r.phone, phone_norm: r.phone_norm, store_id: r.store_id });
+  });
+}
 
 async function loadHistory(r, sheet) {
   var jobs = [

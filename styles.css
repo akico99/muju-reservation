@@ -189,6 +189,24 @@ label > select.dep { border-radius: 10px; font-size: 17px; }
 .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .notice { background: var(--warn-soft); border-radius: 10px; padding: 10px 12px; font-size: 15px; }
 .notice.info { background: var(--accent-soft); }
+/* 예약 수정 화면 맨 위: 이어지는 날짜로 예약한 같은 고객의 이용 일정 */
+.stay { border: 2px solid var(--accent); }
+.stay h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.stay-range { font-size: 16px; color: var(--accent); }
+.stay-list { display: grid; gap: 8px; }
+.stay-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; text-align: left; cursor: pointer; }
+.stay-row:hover { border-color: var(--accent); }
+.stay-row.current { background: var(--accent-soft); border-color: var(--accent); cursor: default; }
+.stay-when { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 11.5em; }
+.stay-date { font-size: 17px; font-weight: 800; }
+.stay-date.weekend { color: #b3261e; }
+.stay-time { font-weight: 700; }
+.stay-here { font-size: 13px; font-weight: 800; color: #fff; background: var(--accent); border-radius: 999px; padding: 1px 9px; }
+.stay-items { flex: 1 1 240px; display: flex; flex-wrap: wrap; gap: 6px; }
+.stay-row .dep { margin-left: auto; }
+.stay-row.cancelled .stay-date, .stay-row.cancelled .stay-time { text-decoration: line-through; color: var(--muted); }
+.stay-row.cancelled .stay-items { opacity: .5; }
+.stay > .btn { justify-self: start; }
 .lookup { display: flex; gap: 8px; }
 .lookup input { flex: 1; font-size: 18px; }
 .stepper-table { width: 100%; border-collapse: collapse; }
@@ -329,6 +347,10 @@ label > .stepper { align-self: flex-start; }
   .quick .btn { flex: 1; padding: 10px 6px; }
   .legend, #print-btn { display: none; }
   .list-tools { padding: 10px; gap: 8px; }
+  /* 이용 일정: 첫 줄 [날짜·시간 ... 예약상태], 둘째 줄 인원 */
+  .stay-when { flex: 1; min-width: 0; }
+  .stay-row .dep { order: 2; }
+  .stay-items { order: 3; flex-basis: 100%; }
   .list-tools input[type=search] { order: -1; flex: 1 1 100%; max-width: none; }
   .list-tools .btn.primary { flex: 1 1 auto; }
   /* 휴대폰 목록은 간단하게: [선택 · 시간 · 이름 | 예약상태] / 인원·강습 / 메모 한 줄. 전화번호는 카드를 눌러 등록 화면에서 */
