@@ -102,7 +102,7 @@ function storeTag(id) {
 function isNolleowa(storeId) { return Number(storeId) === NOLLEOWA_STORE_ID; }
 // 국가대표·스카이·초이스 중 문자 발신번호가 설정된 매장 (미입금으로 등록 → 입금 안내, 미입금 → 예약 완료 등으로 변경 → 예약 완료 안내)
 function storeSmsOn(storeId) { return !isNolleowa(storeId) && !!store(storeId).sms_sender; }
-// 미입금에서 이 상태로 바뀌면 예약 완료 안내 문자가 나간다
+// 미입금에서 이 상태로 바뀌면 예약 완료 안내 문자가 나간다 ('입금'은 예전 기록에만 남은 상태, '강습예약완료'는 문자를 보내지 않음)
 var CONFIRM_FROM_UNPAID = ['예약 완료', '부분입금', '입금', 'Npay'];
 // 이 상태 변경으로 예약 완료 안내 문자가 나가는가. 스카이는 예약금이 없어 '예약 완료'로 등록·변경할 때도 나간다 (before가 없으면 새 등록)
 function sendsConfirmSms(storeId, before, after) {
@@ -116,16 +116,22 @@ function smsBytes(text) {
   for (var i = 0; i < text.length; i += 1) n += text.charCodeAt(i) <= 0x7f ? 1 : 2;
   return n;
 }
-// 예약상태별 색: 미입금 빨강, 부분입금 노랑, 입금·예약 완료 초록, Npay 네이버 초록, 취소 회색
+// 예약상태별 색: 미입금 빨강, 부분입금 노랑, 입금·예약 완료 초록, 강습예약완료 보라, Npay 네이버 초록, 취소 회색
 var DEPOSIT_CLASS = {
   '미입금': 'unpaid', '예약 신청(미입금)': 'unpaid',
   '예약 완료(미입금)': 'deposit',
   '부분입금': 'partial',
   '입금': 'paid', '예약 완료': 'paid',
+  '강습예약완료': 'lesson',
   'Npay': 'npay',
   '취소': 'cancel'
 };
 function depClass(status) { return DEPOSIT_CLASS[status] || 'unpaid'; }
+// 매장의 예약상태 선택지. 예전 기록의 상태(이관된 '입금' 등)가 선택지에 없으면 그 값도 넣어 그대로 보이게 한다
+function statusChoices(storeId, current) {
+  var list = store(storeId).deposit_statuses;
+  return current && list.indexOf(current) < 0 ? list.concat([current]) : list;
+}
 function isCancelled(r) { return r.deposit_status === '취소'; }
 // 인원 정보 칸 이름: 리프트권은 lift_3h_adult 같은 칸, 리프트권 미필요는 nolift_adult 칸
 function peopleCol(type, who) { return type === 'none' ? 'nolift_' + who : 'lift_' + type + '_' + who; }
@@ -228,6 +234,7 @@ $('#login-form').addEventListener('submit', async function (e) {
     return;
   }
   $('#login-pw').value = '';
+  localStorage.setItem('autoLogin', $('#login-keep').checked ? '1' : '0');
   await startApp();
 });
 
@@ -241,13 +248,16 @@ async function logout() {
 function showLogin() {
   $('#app').hidden = true;
   $('#login-view').hidden = false;
+  $('#login-keep').checked = autoLogin();
 }
 
+// 자동 로그인: 로그인할 때 체크하면 이 기기에서는 오래 쓰지 않아도 로그아웃하지 않는다 (직접 로그아웃하면 끝남)
+function autoLogin() { return localStorage.getItem('autoLogin') === '1'; }
 function touchActivity() { localStorage.setItem('lastActivity', String(Date.now())); }
 ['click', 'keydown', 'touchstart'].forEach(function (ev) { document.addEventListener(ev, touchActivity, { passive: true }); });
 setInterval(function () {
   var last = Number(localStorage.getItem('lastActivity') || Date.now());
-  if (state.me && Date.now() - last > IDLE_LOGOUT_MS) { logout(); toast('오래 사용하지 않아 로그아웃했습니다.'); }
+  if (state.me && !autoLogin() && Date.now() - last > IDLE_LOGOUT_MS) { logout(); toast('오래 사용하지 않아 로그아웃했습니다.'); }
 }, 60000);
 
 async function startApp() {
@@ -472,7 +482,7 @@ function cardHtml(r, extras, opts) {
   // [객실 기능 보관]
   // if (roomCount(r)) chips.push('<span class="chip room">객실 <b>' + esc(roomText(r)) + '</b> <span class="nowrap">' + esc(roomStayText(r)) + '</span>' +
   //   (r.room_paid ? ' <span class="room-pay paid">객실 입금</span>' : ' <span class="room-pay unpaid">객실 미입금</span>') + '</span>');
-  var statuses = store(r.store_id).deposit_statuses;
+  var statuses = statusChoices(r.store_id, r.deposit_status);
   var options = statuses.map(function (s) { return '<option' + (s === r.deposit_status ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('');
   var memo = (r.memo ? '<div><span class="memo-label">요청</span>' + esc(r.memo) + '</div>' : '') +
              (r.admin_memo ? '<div><span class="memo-label">메모</span>' + esc(r.admin_memo) + '</div>' : '');
@@ -831,7 +841,8 @@ async function renderTrash() {
 // ---------- 접수함 ----------
 // 세 매장 홈페이지에서 관리자 댓글이 아직 없는 글(견적신청·예약확인)과 답변 초안. 원래 PC 자동화가 넣고 뺀다 (inbox_sync).
 // 홈페이지에 댓글을 달거나 글을 지우면 다음 확인 때 저절로 빠지고, 전화·카톡으로 처리한 글은 '숨기기'로 뺀다.
-var INBOX_KINDS = [['all', '전체'], ['reserve', '예약확인'], ['quote', '견적신청']];
+// 보관함: 댓글을 등록했거나 숨긴 글, 홈페이지에서 직접 답변해서 빠진 글. 나중에 예약을 등록하거나 숨긴 글을 되돌릴 때 쓴다.
+var INBOX_KINDS = [['all', '전체'], ['reserve', '예약확인'], ['quote', '견적신청'], ['archive', '보관함']];
 var NOTICE_LABEL = { received: '입금 안내 문자', confirmed: '예약 완료 문자', cancelled: '취소 안내', deposit_request: '입금 요청' };
 var NOTICE_STATUS = { pending: '발송 대기', sending: '발송 중', sent: '발송됨', failed: '발송 실패', skipped: '보내지 않음' };
 
@@ -876,15 +887,11 @@ function copyText(text) {
   return Promise.resolve();
 }
 
-function postHtml(p) {
+// 글 카드 윗부분: 매장 · 종류 · 이름 · 이용일 · 작성 시각, 신청 내용, 기타사항 (접수함과 보관함 공통)
+function postTopHtml(p) {
   var s = store(p.store_id);
   var weekend = p.visit_date && dayInfo(p.visit_date).weekend;
-  var drafts = p.drafts || [];
-  var edit = p._edit || drafts.map(function (d) { return d.text; });
-  var changed = edit.some(function (t, i) { return t !== drafts[i].text; });
-  var notice = p.last_notice ? (NOTICE_LABEL[p.last_notice.kind] || p.last_notice.kind) + ' ' + (NOTICE_STATUS[p.last_notice.status] || p.last_notice.status) + ' · ' + shortDateTime(p.last_notice.at) : '';
-  return '<article class="post" style="--store:' + esc(s.color) + '" data-id="' + esc(p.id) + '">' +
-    '<div class="post-head">' +
+  return '<div class="post-head">' +
       '<span class="tag store">' + esc(s.name) + '</span>' +
       '<span class="kind ' + p.kind + '">' + (p.kind === 'quote' ? '견적신청' : '예약확인') + '</span>' +
       '<span class="break"></span>' +
@@ -895,7 +902,17 @@ function postHtml(p) {
     '</div>' +
     '<div class="post-facts">' + (p.facts || []).map(function (f) { return '<span class="chip">' + esc(f) + '</span>'; }).join('') +
       (p.phone ? '<span class="chip">' + esc(formatPhone(p.phone)) + '</span>' : '') + '</div>' +
-    (p.memo ? '<div class="post-memo"><span class="memo-label">기타사항</span>' + esc(p.memo) + '</div>' : '') +
+    (p.memo ? '<div class="post-memo"><span class="memo-label">기타사항</span>' + esc(p.memo) + '</div>' : '');
+}
+
+function postHtml(p) {
+  var s = store(p.store_id);
+  var drafts = p.drafts || [];
+  var edit = p._edit || drafts.map(function (d) { return d.text; });
+  var changed = edit.some(function (t, i) { return t !== drafts[i].text; });
+  var notice = p.last_notice ? (NOTICE_LABEL[p.last_notice.kind] || p.last_notice.kind) + ' ' + (NOTICE_STATUS[p.last_notice.status] || p.last_notice.status) + ' · ' + shortDateTime(p.last_notice.at) : '';
+  return '<article class="post" style="--store:' + esc(s.color) + '" data-id="' + esc(p.id) + '">' +
+    postTopHtml(p) +
     ((p.checks || []).length ? '<div class="checks-box"><b>확인할 점 (답변에는 넣지 않음)</b><ul>' + p.checks.map(function (c) { return '<li>' + esc(c) + '</li>'; }).join('') + '</ul></div>' : '') +
     (p.reservation_id ? '<div class="linked"><b>예약 등록됨</b><span class="dep ' + depClass(p.reservation_status) + '">' + esc(p.reservation_status) + '</span>' +
       (notice ? '<span class="muted">' + esc(notice) + '</span>' : '') + '</div>' : '') +
@@ -917,9 +934,55 @@ function postHtml(p) {
   '</article>';
 }
 
+// 보관함 글이 어떻게 처리됐는지: 접수함에서 댓글 등록 / 숨김 / 홈페이지에서 직접 답변했거나 글이 빠짐
+function archiveStateText(p) {
+  if (p.replied_at) return '댓글 등록 · ' + (p.replied_by || '직원') + ' · ' + shortDateTime(p.replied_at);
+  if (p.hidden_at) return '숨김 · ' + (p.hidden_by || '직원') + ' · ' + shortDateTime(p.hidden_at);
+  return '홈페이지에서 처리 · ' + shortDateTime(p.closed_at);
+}
+function archiveHtml(p) {
+  var needsBooking = p.kind === 'reserve' && !p.reservation_id;
+  return '<article class="post archived" style="--store:' + esc(store(p.store_id).color) + '" data-id="' + esc(p.id) + '">' +
+    postTopHtml(p) +
+    '<div class="archive-state">' + esc(archiveStateText(p)) +
+      (p.reply_url ? ' <a href="' + esc(p.reply_url) + '" target="_blank" rel="noopener">댓글 보기</a>' : '') + '</div>' +
+    (p.reservation_id ? '<div class="linked"><b>예약 등록됨</b><span class="dep ' + depClass(p.reservation_status) + '">' + esc(p.reservation_status) + '</span></div>' : '') +
+    (needsBooking ? '<div class="linked missing"><b>예약 미등록</b></div>' : '') +
+    '<div class="post-actions">' +
+      '<a class="btn small" href="' + esc(p.post_url) + '" target="_blank" rel="noopener">게시글 열기</a>' +
+      '<button type="button" class="btn small' + (needsBooking ? ' primary' : '') + '" data-act="book">' + (p.reservation_id ? '등록된 예약 보기' : '예약 등록') + '</button>' +
+      (p.status === 'hidden' ? '<button type="button" class="btn small" data-act="unhide">답변 대기로 되돌리기</button>' : '') +
+    '</div>' +
+  '</article>';
+}
+
+// 보관함 글 (최근 처리한 150건) + 같은 홈페이지 글로 등록한 예약
+async function loadArchive() {
+  var res = await db.from('board_posts')
+    .select('id,store_id,kind,post_url,name,phone,visit_date,visit_time,facts,memo,register_link,written_at,status,closed_at,hidden_at,hidden_by,replied_at,replied_by,reply_url,updated_at')
+    .in('status', ['closed', 'hidden']).in('store_id', storeIdsForQuery()).order('updated_at', { ascending: false }).limit(150);
+  if (res.error) throw res.error;
+  var posts = res.data || [];
+  var linked = {};
+  await Promise.all(chunk(posts.map(function (p) { return p.post_url; }), 40).map(async function (urls) {
+    var found = await db.from('reservations').select('id,deposit_status,homepage_url').in('homepage_url', urls).is('deleted_at', null).order('created_at');
+    if (found.error) throw found.error;
+    found.data.forEach(function (x) { linked[x.homepage_url] = x; });
+  }));
+  posts.forEach(function (p) {
+    var r = linked[p.post_url];
+    p.reservation_id = r ? r.id : null;
+    p.reservation_status = r ? r.deposit_status : null;
+  });
+  function handledAt(p) { return p.replied_at || p.hidden_at || p.closed_at || p.updated_at || ''; }
+  posts.sort(function (a, b) { return handledAt(b).localeCompare(handledAt(a)); });
+  return { data: posts };
+}
+
 async function renderInbox() {
   var main = $('#main');
   state.inboxDirty = false;
+  var archive = state.inboxKind === 'archive';
   main.innerHTML = '<div class="inbox-tools">' +
       '<div class="seg" id="kind-seg">' + INBOX_KINDS.map(function (k) {
         return '<button type="button" data-kind="' + k[0] + '" class="' + (state.inboxKind === k[0] ? 'on' : '') + '">' + k[1] + '</button>';
@@ -931,7 +994,7 @@ async function renderInbox() {
   // 목록 칸은 불러오기 전에 잡아 둔다. 불러오는 사이 화면을 다시 그리면 이 칸이 사라지므로 아래에서 멈추고,
   // 새로 그린 목록에 클릭 처리가 두 번 붙지 않는다 (두 번 붙으면 '전체 보기'가 펼쳤다 바로 접힘)
   var list = $('#inbox-list');
-  var results = await Promise.all([db.rpc('inbox_list'), db.from('board_sync').select('*')]);
+  var results = await Promise.all([archive ? loadArchive() : db.rpc('inbox_list'), db.from('board_sync').select('*')]);
   if (results[0].error) throw results[0].error;
   if (!list.isConnected) return;
   var posts = results[0].data || [];
@@ -946,16 +1009,20 @@ async function renderInbox() {
     var qDigits = digits(q);
     var shown = posts.filter(function (p) {
       if (ids.indexOf(p.store_id) < 0) return false;
-      if (state.inboxKind !== 'all' && p.kind !== state.inboxKind) return false;
+      if ((state.inboxKind === 'reserve' || state.inboxKind === 'quote') && p.kind !== state.inboxKind) return false;
       if (!q) return true;
       return (p.name || '').toLowerCase().indexOf(q) >= 0 || (qDigits.length >= 3 && digits(p.phone).indexOf(qDigits) >= 0);
     });
-    list.innerHTML = shown.length ? shown.map(postHtml).join('')
-      : '<p class="empty">' + (q || state.inboxKind !== 'all' ? '해당하는 글이 없습니다.' : '답변할 글이 없습니다.') + '</p>';
+    var emptyText = q || state.inboxKind === 'reserve' || state.inboxKind === 'quote' ? '해당하는 글이 없습니다.'
+      : archive ? '보관함이 비어 있습니다.' : '답변할 글이 없습니다.';
+    list.innerHTML = shown.length ? shown.map(archive ? archiveHtml : postHtml).join('') : '<p class="empty">' + emptyText + '</p>';
   }
   $all('[data-kind]', main).forEach(function (b) {
     b.addEventListener('click', function () {
+      // 보관함은 다른 글을 불러오므로 들어가고 나올 때 다시 불러온다
+      var reload = (b.dataset.kind === 'archive') !== archive;
       state.inboxKind = b.dataset.kind;
+      if (reload) return render();
       $all('[data-kind]', main).forEach(function (x) { x.classList.toggle('on', x === b); });
       draw();
     });
@@ -1066,7 +1133,8 @@ async function renderInbox() {
         draw();
         refreshInboxCount();
         // 댓글을 달면 바로 예약 등록으로 이어간다 (직원이 확인하고 저장)
-        var next = p.reservation_id ? '이미 등록된 예약이 있습니다. 예약을 열어 볼까요?' : '이어서 예약을 등록할까요?';
+        var next = p.reservation_id ? '이미 등록된 예약이 있습니다. 예약을 열어 볼까요?'
+          : '이어서 예약을 등록할까요?\n(취소를 누르면 나중에 \'보관함\'에서 등록할 수 있습니다)';
         if (confirm((p.name || '손님') + '님 글에 댓글을 등록했습니다.\n\n' + next)) await openBooking(p);
         else toast((p.name || '손님') + '님 글에 댓글을 등록했습니다.');
       } catch (err) {
@@ -1077,6 +1145,14 @@ async function renderInbox() {
     }
     if (act === 'book') {
       return openBooking(p);
+    }
+    if (act === 'unhide') {
+      var back = await db.rpc('inbox_hide', { p_id: p.id, p_hidden: false });
+      if (back.error) return fail(back.error);
+      posts = posts.filter(function (x) { return x !== p; });
+      draw();
+      refreshInboxCount();
+      toast((p.name || '글') + ' 글을 답변 대기로 되돌렸습니다.');
     }
     if (act === 'hide') {
       var res = await db.rpc('inbox_hide', { p_id: p.id, p_hidden: true });
@@ -1550,7 +1626,7 @@ async function openEditor(existing, prefill) {
 
   function syncStore() {
     var sid = currentStore();
-    var statuses = store(sid).deposit_statuses;
+    var statuses = statusChoices(sid, r.store_id === sid ? r.deposit_status : null);
     var cur = r.store_id === sid && r.deposit_status ? r.deposit_status : statuses[0];
     field('deposit_status').innerHTML = statuses.map(function (s) { return '<option' + (s === cur ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('');
     var nol = isNolleowa(sid);
@@ -1914,7 +1990,7 @@ async function renderSettings() {
       '<div class="checks"><button class="btn" id="pw-save">비밀번호 변경</button><button class="btn danger" id="logout-btn">로그아웃</button></div></section>' +
     '<section class="panel"><h3>리프트권 단가 <span class="muted">(네 매장 공통 · 예약 등록 때 자동 계산)</span></h3><div id="price-box"></div></section>' +
     (admin ? '<section class="panel"><h3>직원 관리</h3><div id="staff-box">불러오는 중...</div><button class="btn" id="staff-add">+ 직원 추가</button></section>' : '') +
-    (admin ? '<section class="panel"><h3>안내 문자 <span class="muted">(국가대표·스카이·초이스 · 미입금으로 등록하면 입금 안내, 미입금에서 예약 완료·부분입금·입금·Npay로 바꾸면 예약 완료 안내 · 스카이는 예약 완료로 등록할 때도)</span></h3><div id="sms-box"></div></section>' : '') +
+    (admin ? '<section class="panel"><h3>안내 문자 <span class="muted">(국가대표·스카이·초이스 · 미입금으로 등록하면 입금 안내, 미입금에서 예약 완료·부분입금·Npay로 바꾸면 예약 완료 안내 · 스카이는 예약 완료로 등록할 때도)</span></h3><div id="sms-box"></div></section>' : '') +
     (admin ? '<section class="panel"><h3>저장 문구 <span class="muted">(선택 문자 보내기에서 골라 쓰는 문구 · {이름}·{이용일}·{매장}은 고객마다 바뀜)</span></h3><div id="tpl-box">불러오는 중...</div><button class="btn" id="tpl-add">+ 문구 추가</button></section>' : '') +
     '<section class="panel"><h3>휴지통</h3><div class="checks"><button class="btn" id="open-trash">휴지통 열기</button>' +
       '<span class="muted">취소하거나 지운 예약 (30일이 지나면 자동 삭제)</span></div></section>' +
@@ -2119,7 +2195,7 @@ function openStaff(s) {
 (async function init() {
   var session = (await db.auth.getSession()).data.session;
   var last = Number(localStorage.getItem('lastActivity') || 0);
-  if (session && last && Date.now() - last > IDLE_LOGOUT_MS) {
+  if (session && !autoLogin() && last && Date.now() - last > IDLE_LOGOUT_MS) {
     await db.auth.signOut();
     session = null;
   }

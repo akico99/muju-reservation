@@ -42,6 +42,9 @@ label > input, label > select { width: 100%; }
 .login { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
 .login-card { background: var(--card); padding: 32px 26px; border-radius: 18px; width: min(420px, 100%); display: flex; flex-direction: column; gap: 16px; box-shadow: 0 6px 30px rgba(17, 26, 38, .08); }
 .login-card h1 { margin: 0 0 6px; font-size: 26px; }
+.login-keep { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--ink); font-size: 16px; font-weight: 600; cursor: pointer; }
+.login-keep input { width: 20px; height: 20px; margin: 0; }
+.login-keep .muted { flex-basis: 100%; padding-left: 28px; font-size: 14px; font-weight: 400; word-break: keep-all; }
 
 /* 상단 */
 .topbar { position: sticky; top: 0; z-index: 20; background: var(--ink); color: #fff; padding: 12px 20px 0; }
@@ -161,6 +164,7 @@ select.dep option { background: #fff; color: var(--ink); font-weight: 500; }
 .dep.deposit { background-color: #ea7a12; color: #fff; }
 .dep.partial { background-color: #f6c343; color: #3a2a00; }
 .dep.paid { background-color: #1f8a46; color: #fff; }
+.dep.lesson { background-color: #6d4fc2; color: #fff; }
 .dep.npay { background-color: #03b85a; color: #fff; }
 .dep.cancel { background-color: #8a939e; color: #fff; }
 select.dep.partial { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%233a2a00' stroke-width='2'/%3E%3C/svg%3E"); }
@@ -318,6 +322,10 @@ label > .stepper { align-self: flex-start; }
 .draft-foot .spacer { flex: 1; }
 .draft-wait { margin: 0; font-size: 15px; color: var(--muted); background: #f6f7f9; border-radius: 10px; padding: 10px 12px; }
 .post-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+/* 보관함: 처리한 방법과 예약 등록 여부 */
+.archive-state { font-size: 15px; font-weight: 700; color: var(--muted); }
+.archive-state a { margin-left: 6px; font-weight: 600; }
+.linked.missing { background: var(--warn-soft); color: #6b4700; }
 .post-actions a { text-decoration: none; color: var(--ink); display: inline-flex; align-items: center; }
 .post-actions .hide-btn { margin-left: auto; color: var(--muted); }
 .store-tabs .count { background: #e5484d; }
