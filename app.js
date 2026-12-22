@@ -1376,7 +1376,8 @@ async function openCustomer(c) {
 // ---------- 선택 문자 ----------
 // 날짜별 목록에서 체크한 예약 고객에게 문자를 보낸다. 직접 쓰거나 저장 문구를 고르고, 각 고객에게 그 예약 매장 번호로 나간다.
 // {이름}·{이용일}·{매장}은 고객마다 바뀐다. 실제 발송은 서버(send_staff_sms → reservation-notify)가 한다.
-async function openSmsSheet(targets) {
+// single: 예약 한 건에서 연 개별 문자 (제목을 고객 이름으로, 날짜별 목록의 선택은 그대로 둔다)
+async function openSmsSheet(targets, single) {
   if (!targets.length) return;
   var tpl = await db.from('sms_templates').select('*').order('sort_order').order('id');
   if (tpl.error) return fail(tpl.error);
@@ -1390,7 +1391,7 @@ async function openSmsSheet(targets) {
   var byStore = {};
   ok.forEach(function (r) { byStore[r.store_id] = (byStore[r.store_id] || 0) + 1; });
   var sheet = openSheet(
-    '<div class="sheet-head"><h2>선택 문자 보내기</h2><button type="button" class="btn" data-close>닫기</button></div>' +
+    '<div class="sheet-head"><h2>' + (single ? esc(targets[0].name) + '님께 문자 보내기' : '선택 문자 보내기') + '</h2><button type="button" class="btn" data-close>닫기</button></div>' +
     '<div class="sheet-body">' +
       '<section class="panel"><h3>받는 사람 ' + ok.length + '명</h3>' +
         '<div class="checks">' + Object.keys(byStore).map(function (id) { return '<span>' + storeTag(id) + ' ' + byStore[id] + '명</span>'; }).join('') + '</div>' +
@@ -1456,7 +1457,7 @@ async function openSmsSheet(targets) {
     btn.disabled = false;
     if (res.error) return fail(res.error);
     toast(res.data.queued + '명에게 발송을 요청했습니다. 결과는 각 예약의 기록에서 볼 수 있습니다.');
-    state.selected = {};
+    if (!single) state.selected = {};
     sheet.close();
   });
 }
@@ -1620,6 +1621,7 @@ async function openEditor(existing, prefill) {
     '</div>' +
     '<div class="sheet-foot">' +
       (existing && !existing.deleted_at ? '<button type="button" class="btn danger" id="trash-btn">휴지통으로</button>' : '') +
+      (existing && !existing.deleted_at ? '<button type="button" class="btn" id="sms-one-btn">문자 보내기</button>' : '') +
       (existing && isNolleowa(existing.store_id) ? '<button type="button" class="btn" id="deposit-req-btn">입금 요청 보내기</button>' : '') +
       '<span class="spacer"></span>' +
       '<button type="submit" class="btn primary">' + (existing ? '저장' : '등록') + '</button>' +
@@ -1842,6 +1844,12 @@ async function openEditor(existing, prefill) {
   }
 
   var trashBtn = $('#trash-btn', sheet);
+  // 이 고객에게 문자 한 통 (직접 입력하거나 저장 문구 선택, 그 예약 매장 번호로 나감)
+  var smsOneBtn = $('#sms-one-btn', sheet);
+  if (smsOneBtn) smsOneBtn.addEventListener('click', function () {
+    if (formChanged() && !confirm('저장하지 않은 수정 내용이 있습니다. 저장하지 않고 문자 보내기로 넘어갈까요?')) return;
+    openSmsSheet([existing], true);
+  });
   if (trashBtn) trashBtn.addEventListener('click', async function () {
     if (!confirm(existing.name + ' 예약을 휴지통으로 옮길까요?')) return;
     var res = await db.from('reservations').update({ deleted_at: new Date().toISOString() }).eq('id', existing.id);
