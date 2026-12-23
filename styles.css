@@ -168,6 +168,9 @@ select.dep option { background: #fff; color: var(--ink); font-weight: 500; }
 /* 국가대표 강습 입금 요청 문자: 보낼 금액 또는 보낼 수 없는 까닭 */
 .lesson-sms-note { font-size: 15px; font-weight: 700; color: var(--accent); }
 .lesson-sms-note.warn { color: var(--danger); }
+/* 요약 표: 인원 중 미입금 예약 인원 (괄호) */
+/* 글꼴이 '(2)'를 동그라미 숫자로 바꾸지 않게 대체 글자 기능을 끈다 */
+.unpaid-n { color: #d9342b; font-weight: 800; white-space: nowrap; font-variant-ligatures: none; font-feature-settings: "calt" 0, "liga" 0, "dlig" 0; }
 .dep.npay { background-color: #03b85a; color: #fff; }
 .dep.cancel { background-color: #8a939e; color: #fff; }
 select.dep.partial { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%233a2a00' stroke-width='2'/%3E%3C/svg%3E"); }

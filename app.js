@@ -805,18 +805,28 @@ function printTableHtml(rows, extras) {
     }).join('') + '</tbody></table>';
 }
 
-// 요약: 권종별 대인·소인 합계, 강습 팀, 예약상태별 건수 (취소 건은 인원에서 뺀다). 화면과 인쇄에서 같이 쓴다.
+// 요약 표에서 괄호로 따로 세는 미입금 상태 (놀러와는 '예약 신청(미입금)')
+var UNPAID_STATUSES = ['미입금', '예약 신청(미입금)'];
+// 인원 칸: 전체 인원, 그중 미입금 인원이 있으면 빨간 괄호로 (예: 10 (2))
+function countCell(total, unpaid) {
+  return '<td class="num">' + total + (unpaid ? ' <span class="unpaid-n">(' + unpaid + ')</span>' : '') + '</td>';
+}
+
+// 요약: 권종별 대인·소인 합계(괄호는 그중 미입금), 강습 팀, 예약상태별 건수 (취소 건은 인원에서 뺀다). 화면과 인쇄에서 같이 쓴다.
 function summaryHtml(rows, extras) {
-  var byLabel = {}, lessonKinds = {}, deposit = {}, nolift = { adult: 0, child: 0 };
+  var byLabel = {}, lessonKinds = {}, deposit = {}, nolift = { adult: 0, child: 0, unpaidAdult: 0, unpaidChild: 0 };
   rows.forEach(function (r) {
     deposit[r.deposit_status] = (deposit[r.deposit_status] || 0) + 1;
     if (isCancelled(r)) return;   // 취소 건은 인원 합계에서 뺀다
+    var unpaid = UNPAID_STATUSES.indexOf(r.deposit_status) >= 0;
     reservationLines(r, extras).forEach(function (l) {
-      var s = byLabel[l.label] = byLabel[l.label] || { adult: 0, child: 0 };
+      var s = byLabel[l.label] = byLabel[l.label] || { adult: 0, child: 0, unpaidAdult: 0, unpaidChild: 0 };
       s.adult += l.adult; s.child += l.child;
+      if (unpaid) { s.unpaidAdult += l.adult; s.unpaidChild += l.child; }
     });
     nolift.adult += r.nolift_adult || 0;
     nolift.child += r.nolift_child || 0;
+    if (unpaid) { nolift.unpaidAdult += r.nolift_adult || 0; nolift.unpaidChild += r.nolift_child || 0; }
     // [객실 기능 보관] 객실 수·금액·객실 미입금 합계
     // if (roomCount(r)) { rooms += roomCount(r); roomTotal += r.room_price || 0; if (!r.room_paid) roomUnpaid += 1; }
     var teams = nolLessons(r);
@@ -830,15 +840,18 @@ function summaryHtml(rows, extras) {
   });
   var labels = Object.keys(byLabel).sort();
   if (nolift.adult || nolift.child) { byLabel['리프트권 미필요'] = nolift; labels.push('리프트권 미필요'); }
-  var sumAdult = 0, sumChild = 0;
+  var sumAdult = 0, sumChild = 0, sumUnpaidAdult = 0, sumUnpaidChild = 0;
   var body = labels.map(function (k) {
     var s = byLabel[k];
     sumAdult += s.adult; sumChild += s.child;
-    return '<tr><td>' + esc(k) + '</td><td class="num">' + s.adult + '</td><td class="num">' + s.child + '</td></tr>';
+    sumUnpaidAdult += s.unpaidAdult; sumUnpaidChild += s.unpaidChild;
+    return '<tr><td>' + esc(k) + '</td>' + countCell(s.adult, s.unpaidAdult) + countCell(s.child, s.unpaidChild) + '</tr>';
   }).join('');
+  // 미입금 인원이 있으면 머리글에 괄호의 뜻을 적는다
+  var unpaidNote = sumUnpaidAdult + sumUnpaidChild ? ' <span class="unpaid-n">(미입금)</span>' : '';
   return rows.length ? '<section class="summary"><h2>요약 · 예약 ' + rows.filter(function (r) { return !isCancelled(r); }).length + '건' + (deposit['취소'] ? ' (취소 ' + deposit['취소'] + '건 제외)' : '') + '</h2>' +
-    (labels.length ? '<table><thead><tr><th>권종</th><th>대인</th><th>소인</th></tr></thead><tbody>' + body +
-      '</tbody><tfoot><tr><td>합계</td><td class="num">' + sumAdult + '</td><td class="num">' + sumChild + '</td></tr></tfoot></table>' : '') +
+    (labels.length ? '<table><thead><tr><th>권종</th><th>대인' + unpaidNote + '</th><th>소인' + unpaidNote + '</th></tr></thead><tbody>' + body +
+      '</tbody><tfoot><tr><td>합계</td>' + countCell(sumAdult, sumUnpaidAdult) + countCell(sumChild, sumUnpaidChild) + '</tr></tfoot></table>' : '') +
     '<div class="summary-extra"><span>강습 ' + (Object.keys(lessonKinds).length ? Object.keys(lessonKinds).sort().map(function (k) {
       return '<b>' + esc(k) + '</b> ' + lessonKinds[k].teams + '팀' + (lessonKinds[k].people ? '·' + lessonKinds[k].people + '명' : ''); }).join(' / ') : '없음') + '</span>' +
       // [객실 기능 보관]
