@@ -80,12 +80,9 @@ function dayInfo(date) {
   var weekend = dow === 0 || dow === 6 || !!holiday;
   return { weekend: weekend, dow: names[dow], holiday: holiday, label: holiday ? '공휴일 · ' + holiday : (weekend ? '주말' : '주중') };
 }
-function timeAgo(iso) {
-  var min = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
-  if (min < 1) return '방금';
-  if (min < 60) return min + '분 전';
-  if (min < 60 * 24) return Math.floor(min / 60) + '시간 전';
-  return Math.floor(min / 1440) + '일 전';
+// 등록 시각 (한국 시간, 예: 오후 2:05)
+function timeKST(iso) {
+  return new Date(iso).toLocaleTimeString('ko-KR', { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit' });
 }
 function toast(msg) {
   var t = $('#toast');
@@ -405,7 +402,7 @@ $('#add-btn').addEventListener('click', openNewReservation);
 $('#add-btn-m').addEventListener('click', openNewReservation);
 
 function render() {
-  var views = { day: renderDay, inbox: renderInbox, search: renderSearch, trash: renderTrash, settings: renderSettings };
+  var views = { day: renderDay, today: renderToday, inbox: renderInbox, search: renderSearch, trash: renderTrash, settings: renderSettings };
   return (views[state.view] || renderDay)().catch(fail);
 }
 
@@ -515,7 +512,7 @@ function cardHtml(r, extras, opts) {
     (isNolleowa(r.store_id) && r.reservation_no ? '<span class="tag">#' + String(r.reservation_no).padStart(4, '0') + '</span>' : '');
   var actions = (r.phone ? '<a class="btn small phone-only" href="tel:' + esc(digits(r.phone)) + '">전화</a><a class="btn small phone-only" href="sms:' + esc(digits(r.phone)) + '">문자</a>' : '') +
     (opts.trash ? '<button class="btn small" data-action="restore">복원</button><button class="btn small danger" data-action="purge">완전 삭제</button>' : '') +
-    (opts.showCreated ? '<span class="muted small-text">' + esc(timeAgo(r.created_at)) + ' 접수</span>' : '');
+    (opts.showCreated ? '<span class="muted small-text">' + esc(timeKST(r.created_at) + ' 등록' + (r.created_by ? ' · ' + r.created_by : '')) + '</span>' : '');
   var check = opts.selectable ? '<label class="res-check"><input type="checkbox" data-select aria-label="' + esc(r.name) + ' 선택"' + (state.selected[r.id] ? ' checked' : '') + '></label>' : '';
   return '<article class="res' + (isCancelled(r) ? ' cancelled' : '') + (opts.selectable ? ' selectable' : '') + (state.selected[r.id] ? ' is-selected' : '') +
     '" style="--store:' + esc(store(r.store_id).color) + '" data-id="' + esc(r.id) + '">' +
@@ -873,6 +870,35 @@ async function renderTrash() {
   list.innerHTML = res.data.length ? '<div class="res-list">' + res.data.map(function (r) { return cardHtml(r, extras, { showDate: true, trash: true }); }).join('') + '</div>'
     : '<p class="empty">휴지통이 비어 있습니다.</p>';
   bindCards(list, res.data);
+}
+
+// ---------- 오늘 등록 ----------
+// 오늘(한국 시간 0시부터) 등록한 예약을 이용일과 상관없이 최근 등록 순으로 보여 준다. 매장별로 묶는다.
+// 이관 기록은 옮겨 온 날이 등록일로 찍혀 있어 빼고, 취소해서 휴지통으로 옮긴 예약도 빠진다.
+async function renderToday() {
+  var main = $('#main');
+  var today = todayKST();
+  main.innerHTML = '<div class="toolbar"><strong>오늘 등록</strong><span class="muted">' + esc(dateLabel(today)) + ' 0시부터 · 최근 등록 순</span></div>' +
+    '<div id="today-list"><p class="empty">불러오는 중...</p></div>';
+  var list = $('#today-list');
+  var since = new Date(today + 'T00:00:00+09:00').toISOString();
+  var res = await db.from('reservations').select('*').gte('created_at', since).is('deleted_at', null)
+    .in('store_id', storeIdsForQuery()).order('created_at', { ascending: false }).limit(500);
+  if (res.error) throw res.error;
+  var rows = res.data.filter(function (r) { return r.source !== 'legacy'; });
+  var extras = await loadExtras(rows);
+  if (!list.isConnected) return;
+  if (!rows.length) {
+    list.innerHTML = '<p class="empty">오늘 등록한 예약이 없습니다.</p>';
+    return;
+  }
+  list.innerHTML = state.stores.map(function (s) {
+    var mine = rows.filter(function (r) { return r.store_id === s.id; });
+    if (!mine.length) return '';
+    return '<section class="date-group"><h3>' + storeTag(s.id) + ' <span>오늘 ' + mine.length + '건 등록</span></h3>' +
+      '<div class="res-list">' + mine.map(function (r) { return cardHtml(r, extras, { showDate: true, showCreated: true }); }).join('') + '</div></section>';
+  }).join('');
+  bindCards(list, rows);
 }
 
 // ---------- 접수함 ----------
