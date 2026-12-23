@@ -841,8 +841,9 @@ function countCell(total, unpaid) {
 }
 
 // 요약: 권종별 대인·소인 합계(괄호는 그중 미입금), 강습 팀, 예약상태별 건수 (취소 건은 인원에서 뺀다). 화면과 인쇄에서 같이 쓴다.
+// 리프트권 미필요 인원은 요약에서 세지 않는다 (예약 카드와 인쇄 명단에는 그대로 나온다).
 function summaryHtml(rows, extras) {
-  var byLabel = {}, lessonKinds = {}, deposit = {}, nolift = { adult: 0, child: 0, unpaidAdult: 0, unpaidChild: 0 };
+  var byLabel = {}, lessonKinds = {}, deposit = {};
   rows.forEach(function (r) {
     deposit[r.deposit_status] = (deposit[r.deposit_status] || 0) + 1;
     if (isCancelled(r)) return;   // 취소 건은 인원 합계에서 뺀다
@@ -852,9 +853,6 @@ function summaryHtml(rows, extras) {
       s.adult += l.adult; s.child += l.child;
       if (unpaid) { s.unpaidAdult += l.adult; s.unpaidChild += l.child; }
     });
-    nolift.adult += r.nolift_adult || 0;
-    nolift.child += r.nolift_child || 0;
-    if (unpaid) { nolift.unpaidAdult += r.nolift_adult || 0; nolift.unpaidChild += r.nolift_child || 0; }
     // [객실 기능 보관] 객실 수·금액·객실 미입금 합계
     // if (roomCount(r)) { rooms += roomCount(r); roomTotal += r.room_price || 0; if (!r.room_paid) roomUnpaid += 1; }
     var teams = nolLessons(r);
@@ -867,7 +865,6 @@ function summaryHtml(rows, extras) {
     });
   });
   var labels = Object.keys(byLabel).sort();
-  if (nolift.adult || nolift.child) { byLabel['리프트권 미필요'] = nolift; labels.push('리프트권 미필요'); }
   var sumAdult = 0, sumChild = 0, sumUnpaidAdult = 0, sumUnpaidChild = 0;
   var body = labels.map(function (k) {
     var s = byLabel[k];
