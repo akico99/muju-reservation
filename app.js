@@ -793,7 +793,7 @@ function statusOptions() {
 function renderPrint(rows, printRows, extras) {
   var period = state.from === state.to ? dateLabel(state.from) : dateLabel(state.from) + ' ~ ' + dateLabel(state.to);
   var legend = '<span class="p-legend"><span class="p-loyal high">●</span>3회 이상 <span class="p-loyal mid">◑</span>2회 <span class="p-loyal low">○</span>1회 · <span class="p-unpaid">빨간 글씨</span> 미입금</span>';
-  // half: 전체 매장 인쇄의 매장별 장. 반 장 크기로 줄여 한 장에 두 매장씩 이어 찍는다
+  // half: 전체 매장 인쇄의 매장별 장. 매장마다 새 장에서 시작하고, 명단을 반 크기로 줄여 찍는다
   function page(title, sumRows, listRows, half) {
     return '<section class="print-page' + (half ? ' half' : '') + '"><h1 class="print-title">' + esc(period + ' · ' + title) + '</h1>' + summaryHtml(sumRows, extras) +
       (listRows ? (listRows.length ? legend + printTableHtml(listRows, extras) : '<p class="muted">인쇄할 예약이 없습니다.</p>') : '') + '</section>';

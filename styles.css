@@ -469,9 +469,7 @@ label > .stepper { align-self: flex-start; }
   .print-table .c-lesson { width: 18%; }
   /* 미입금 예약: 이름과 인원을 빨간 글씨로 */
   .p-unpaid { color: #c62828; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  /* 전체 매장 인쇄: 첫 장 전체 요약 다음부터 매장별 [요약 + 명단]을 반 크기로 줄여 한 장에 두 매장씩 (매장 하나는 되도록 한 장 안에) */
-  .print-page.half + .print-page.half { break-before: auto; margin-top: 16px; }
-  .print-page.half { break-inside: avoid; }
+  /* 전체 매장 인쇄: 매장마다 새 장은 그대로 두고, 매장별 [요약 + 명단]을 반 크기로 줄인다 (줄 높이 절반) */
   .print-page.half .print-title { font-size: 13px; margin-bottom: 3px; }
   .print-page.half .summary { margin-bottom: 4px; }
   .print-page.half .summary h2, .print-page.half .summary th, .print-page.half .summary td, .print-page.half .summary-extra { font-size: 10px; }
