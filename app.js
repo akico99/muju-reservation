@@ -1540,6 +1540,8 @@ function prefillFromParams(p) {
   var row = { source: p.get('src') || 'staff', homepage_url: p.get('url') || null };
   if (s && state.allowedIds.indexOf(s.id) >= 0) row.store_id = s.id;
   ['name', 'phone', 'memo'].forEach(function (k) { if (p.get(k)) row[k] = p.get(k); });
+  // 등록 화면에 칸이 없는 신청 내용(렌탈 종류·인원, 바이저헬멧, 전화상담 요청 등)은 직원 메모로
+  if (p.get('amemo')) row.admin_memo = p.get('amemo');
   if (/^\d{4}-\d{2}-\d{2}$/.test(p.get('date') || '')) row.visit_date = p.get('date');
   if (p.get('time')) row.visit_time = p.get('time');
   LIFT_TYPES.forEach(function (t) {
