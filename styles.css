@@ -181,6 +181,13 @@ label > select.dep { border-radius: 10px; font-size: 17px; }
 /* 시트 (등록·수정·고객) */
 .sheet { border: 0; padding: 0; border-radius: 18px; width: min(820px, 96vw); max-height: 92vh; background: var(--bg); color: var(--ink); }
 .sheet::backdrop { background: rgba(10, 16, 24, .45); }
+/* 목록에서 예약상태를 바꿀 때 묻는 작은 창 (고객 안내 보내기 체크) */
+.ask { border: 0; border-radius: 16px; padding: 20px 20px 16px; width: min(380px, 92vw); background: var(--card); color: var(--ink); }
+.ask::backdrop { background: rgba(10, 16, 24, .45); }
+.ask form { display: grid; gap: 14px; }
+.ask p { margin: 0; }
+.ask-msg { font-size: 17px; line-height: 1.6; }
+.ask-foot { display: flex; justify-content: flex-end; gap: 8px; }
 .sheet-head { position: sticky; top: 0; z-index: 2; background: var(--card); padding: 14px 18px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); }
 .sheet-head h2 { margin: 0; font-size: 20px; margin-right: auto; }
 .sheet-head a.btn { text-decoration: none; color: var(--ink); }
@@ -456,11 +463,24 @@ label > .stepper { align-self: flex-start; }
   .print-table td.num { text-align: right; }
   .print-table .c-no { width: 5%; }
   .print-table .c-time { width: 10%; }
-  .print-table .c-name { width: 12%; }
-  .print-table .c-phone { width: 14%; }
-  .print-table .c-lift { width: 20%; }
-  .print-table .c-lesson { width: 10%; }
-  .print-table .c-dep { width: 9%; }
+  .print-table .c-name { width: 17%; }
+  .print-table .c-phone { width: 16%; }
+  .print-table .c-lift { width: 34%; }
+  .print-table .c-lesson { width: 18%; }
+  /* 미입금 예약: 이름과 인원을 빨간 글씨로 */
+  .p-unpaid { color: #c62828; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  /* 전체 매장 인쇄: 첫 장 전체 요약 다음부터 매장별 [요약 + 명단]을 반 크기로 줄여 한 장에 두 매장씩 (매장 하나는 되도록 한 장 안에) */
+  .print-page.half + .print-page.half { break-before: auto; margin-top: 16px; }
+  .print-page.half { break-inside: avoid; }
+  .print-page.half .print-title { font-size: 13px; margin-bottom: 3px; }
+  .print-page.half .summary { margin-bottom: 4px; }
+  .print-page.half .summary h2, .print-page.half .summary th, .print-page.half .summary td, .print-page.half .summary-extra { font-size: 10px; }
+  .print-page.half .summary th, .print-page.half .summary td { padding: 0 8px; }
+  .print-page.half .p-legend { font-size: 9px; margin-bottom: 2px; }
+  .print-page.half .p-loyal { font-size: 10px; }
+  .print-page.half .print-table { font-size: 10px; }
+  .print-page.half .print-table th { font-size: 9px; padding: 2px 4px; }
+  .print-page.half .print-table td { height: 20px; padding: 2px 4px; }
 }
 
 

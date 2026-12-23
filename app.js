@@ -110,6 +110,12 @@ function sendsConfirmSms(storeId, before, after) {
   if (Number(storeId) === 2 && after === '예약 완료' && before !== '예약 완료') return true;
   return before === '미입금' && CONFIRM_FROM_UNPAID.indexOf(after) >= 0;
 }
+// 이 상태 변경으로 고객에게 나가는 안내 (없으면 빈 문자열). 놀러와는 알림톡, 다른 매장은 발신번호가 있을 때 문자.
+function statusNotice(storeId, before, after) {
+  if (before === after) return '';
+  if (isNolleowa(storeId)) return after === '예약 완료' ? '예약 확정 안내(알림톡)' : after === '취소' ? '취소 안내(알림톡)' : '';
+  return storeSmsOn(storeId) && sendsConfirmSms(storeId, before, after) ? '예약 완료 안내 문자' : '';
+}
 // 선택 문자 요금 (솔라피 건당, 부가세 별도). 90바이트까지 단문(SMS), 넘으면 장문(LMS)
 var SMS_PRICE = { SMS: 18, LMS: 45 };
 function smsBytes(text) {
@@ -552,18 +558,17 @@ function bindCards(container, rows) {
     var sel = $('select[data-action=deposit]', card);
     if (sel) sel.addEventListener('change', async function () {
       var next = sel.value;
-      if (!(await confirmStatusChange(r.store_id, r.deposit_status, next))) { sel.value = r.deposit_status; return; }
-      var res = await db.from('reservations').update({ deposit_status: next }).eq('id', r.id);
+      var choice = await confirmStatusChange(r, next);
+      if (!choice) { sel.value = r.deposit_status; return; }
+      var res = await saveReservation(r.id, { deposit_status: next }, choice.silent, next === '취소');
       if (res.error) { sel.value = r.deposit_status; return fail(res.error); }
       if (next === '취소') {
-        var moved = await moveToTrash(r.id);
-        if (moved.error) return fail(moved.error);
         toast(r.name + ' 예약을 취소해서 휴지통으로 옮겼습니다.');
         return render();
       }
       r.deposit_status = next;
       sel.className = 'dep ' + depClass(next);
-      toast(r.name + ' · ' + next);
+      toast(r.name + ' · ' + next + (choice.silent ? ' (안내 보내지 않음)' : ''));
     });
     $all('button[data-action]', card).forEach(function (b) {
       b.addEventListener('click', async function () {
@@ -580,17 +585,42 @@ function bindCards(container, rows) {
   });
 }
 
-// 놀러와 예약은 예약상태를 바꾸면 고객에게 안내가 자동으로 나간다. 문자가 켜진 매장은 미입금 → 예약 완료 등으로 바꾸면 예약 완료 안내 문자가 나간다
+// 목록에서 예약상태를 바꿀 때: 고객 안내가 나가거나(놀러와 예약 확정·취소 알림톡, 다른 매장 예약 완료 안내 문자) 휴지통으로 옮겨지는 변경이면
+// 작은 창으로 묻고, '안내 보내기' 체크로 보낼지 고르게 한다. 돌려주는 값: null(바꾸지 않음) 또는 { silent: 안내를 보내지 않음 }
 // 취소는 모든 매장에서 휴지통으로 옮겨진다 (휴지통에서 복원 가능, 취소 기록은 자동 삭제되지 않음)
-async function confirmStatusChange(storeId, before, after) {
-  if (before === after) return true;
-  var nol = isNolleowa(storeId);
-  if (nol && after === '예약 완료') return confirm('저장하면 고객에게 예약 확정 안내(알림톡)가 나갑니다. 바꿀까요?');
-  if (storeSmsOn(storeId) && sendsConfirmSms(storeId, before, after)) {
-    return confirm('저장하면 고객에게 예약 완료 안내 문자가 나갑니다. 바꿀까요?');
+function confirmStatusChange(r, after) {
+  var notice = statusNotice(r.store_id, r.deposit_status, after);
+  if (!notice && after !== '취소') return Promise.resolve({ silent: false });
+  var dlg = $('#ask-dialog');
+  if (!dlg) {
+    dlg = document.createElement('dialog');
+    dlg.id = 'ask-dialog';
+    dlg.className = 'ask';
+    document.body.appendChild(dlg);
   }
-  if (after === '취소') return confirm((nol ? '저장하면 고객에게 취소 안내(알림톡)가 나가고, ' : '') + '예약은 휴지통으로 옮겨집니다. 취소할까요?');
-  return true;
+  dlg.innerHTML = '<form method="dialog">' +
+    '<p class="ask-msg"><b>' + esc(r.name) + '</b> 예약상태<br>' + esc(r.deposit_status) + ' → <b>' + esc(after) + '</b></p>' +
+    (after === '취소' ? '<p class="muted">예약은 휴지통으로 옮겨집니다.</p>' : '') +
+    (notice ? '<div class="checks"><label><input type="checkbox" name="send" checked> 고객에게 ' + esc(notice) + ' 보내기</label></div>' : '') +
+    '<div class="ask-foot"><button class="btn" value="cancel">바꾸지 않기</button><button class="btn primary" value="ok">바꾸기</button></div></form>';
+  dlg.returnValue = '';
+  dlg.showModal();
+  return new Promise(function (resolve) {
+    dlg.addEventListener('close', function () {
+      resolve(dlg.returnValue === 'ok' ? { silent: !!notice && !$('[name=send]', dlg).checked } : null);
+    }, { once: true });
+  });
+}
+// 예약을 고쳐 저장한다. silent면 잠깐 휴지통 상태로 저장했다가 바로 꺼낸다
+// (휴지통 예약에는 DB가 고객 안내를 보내지 않는다. 새 예약을 안내 없이 등록할 때와 같은 방식)
+// toTrash: 취소처럼 휴지통으로 옮길 예약. 안내를 보낼 때는 상태를 먼저 저장하고 옮긴다 (놀러와 취소 알림톡은 휴지통에 들어가기 전에 나간다)
+async function saveReservation(id, fields, silent, toTrash) {
+  if (!silent) {
+    var res = await db.from('reservations').update(fields).eq('id', id);
+    return res.error || !toTrash ? res : moveToTrash(id);
+  }
+  var hidden = await db.from('reservations').update(Object.assign({}, fields, { deleted_at: new Date().toISOString() })).eq('id', id);
+  return hidden.error || toTrash ? hidden : db.from('reservations').update({ deleted_at: null }).eq('id', id);
 }
 // 상태를 먼저 '취소'로 저장한 뒤 따로 휴지통으로 옮긴다 (놀러와 취소 알림톡은 휴지통에 들어가기 전에 나간다)
 function moveToTrash(id) {
@@ -762,9 +792,10 @@ function statusOptions() {
 // 한 매장이면 [요약 + 명단] 한 묶음. 명단은 목록에 보이는 예약(상태·검색 반영)에서 취소 건을 뺀 것.
 function renderPrint(rows, printRows, extras) {
   var period = state.from === state.to ? dateLabel(state.from) : dateLabel(state.from) + ' ~ ' + dateLabel(state.to);
-  var legend = '<span class="p-legend"><span class="p-loyal high">●</span>3회 이상 <span class="p-loyal mid">◑</span>2회 <span class="p-loyal low">○</span>1회</span>';
-  function page(title, sumRows, listRows) {
-    return '<section class="print-page"><h1 class="print-title">' + esc(period + ' · ' + title) + '</h1>' + summaryHtml(sumRows, extras) +
+  var legend = '<span class="p-legend"><span class="p-loyal high">●</span>3회 이상 <span class="p-loyal mid">◑</span>2회 <span class="p-loyal low">○</span>1회 · <span class="p-unpaid">빨간 글씨</span> 미입금</span>';
+  // half: 전체 매장 인쇄의 매장별 장. 반 장 크기로 줄여 한 장에 두 매장씩 이어 찍는다
+  function page(title, sumRows, listRows, half) {
+    return '<section class="print-page' + (half ? ' half' : '') + '"><h1 class="print-title">' + esc(period + ' · ' + title) + '</h1>' + summaryHtml(sumRows, extras) +
       (listRows ? (listRows.length ? legend + printTableHtml(listRows, extras) : '<p class="muted">인쇄할 예약이 없습니다.</p>') : '') + '</section>';
   }
   var html;
@@ -772,7 +803,7 @@ function renderPrint(rows, printRows, extras) {
     var ids = storeIdsForQuery().filter(function (id) { return rows.some(function (r) { return r.store_id === id; }); });
     html = page('전체 매장 요약', rows, null) + ids.map(function (id) {
       function mine(r) { return r.store_id === id; }
-      return page(store(id).name + ' 예약', rows.filter(mine), printRows.filter(mine));
+      return page(store(id).name + ' 예약', rows.filter(mine), printRows.filter(mine), true);
     }).join('');
   } else {
     html = page(store(state.storeFilter).name + ' 예약', rows, printRows);
@@ -781,24 +812,24 @@ function renderPrint(rows, printRows, extras) {
 }
 
 // 인쇄 명단: A4 세로에 한 줄 한 건. 번호는 장마다 1부터. 인원은 리프트권마다 한 줄. 이름 앞 기호는 그 매장 방문 횟수.
+// 예약상태·메모 칸은 없고, 미입금 예약은 이름과 인원을 빨간 글씨로 표시한다.
 function printTableHtml(rows, extras) {
   var showDate = state.from !== state.to;
   var LOYAL_MARK = { high: '●', mid: '◑', low: '○', none: '' };
   return '<table class="print-table"><colgroup><col class="c-no"><col class="c-time">' +
-    '<col class="c-name"><col class="c-phone"><col class="c-lift"><col class="c-lesson"><col class="c-dep"><col class="c-memo"></colgroup>' +
+    '<col class="c-name"><col class="c-phone"><col class="c-lift"><col class="c-lesson"></colgroup>' +
     '<thead><tr><th>번호</th><th>' + (showDate ? '날짜·시간' : '시간') + '</th>' +
-    '<th>이름</th><th>전화</th><th>인원</th><th>강습</th><th>예약상태</th><th>메모</th></tr></thead><tbody>' +
+    '<th>이름</th><th>전화</th><th>인원</th><th>강습</th></tr></thead><tbody>' +
     rows.map(function (r, i) {
       var lift = reservationLines(r, extras).map(function (l) { return esc(l.label.replace('시간권', 'h') + ' ' + peopleText(l.adult, l.child)); })
         .concat(r.nolift_adult || r.nolift_child ? [esc('리프트권 미필요 ' + peopleText(r.nolift_adult, r.nolift_child))] : []).join('<br>');
-      var memo = [r.memo, r.admin_memo].filter(Boolean).join(' / ');
       var when = (showDate ? Number(r.visit_date.slice(5, 7)) + '/' + Number(r.visit_date.slice(8, 10)) + ' ' : '') + (r.visit_time || '');
       var loyal = loyaltyClass(extras.visits[r.store_id + '|' + r.phone_norm] || 0);
+      var unpaid = UNPAID_STATUSES.indexOf(r.deposit_status) >= 0 ? ' p-unpaid' : '';
       return '<tr><td class="num">' + (i + 1) + '</td><td>' + esc(when) + '</td>' +
-        '<td class="wrap">' + (LOYAL_MARK[loyal] ? '<span class="p-loyal ' + loyal + '">' + LOYAL_MARK[loyal] + '</span> ' : '') + esc(r.name) + '</td>' +
-        '<td>' + esc(formatPhone(r.phone)) + '</td><td class="wrap">' + lift + '</td>' +
-        '<td class="wrap">' + esc(lessonText(r)) + '</td><td class="wrap">' + (depClass(r.deposit_status) === 'unpaid' ? '<b>' + esc(r.deposit_status) + '</b>' : esc(r.deposit_status)) + '</td>' +
-        '<td class="wrap">' + esc(memo) + '</td></tr>';
+        '<td class="wrap' + unpaid + '">' + (LOYAL_MARK[loyal] ? '<span class="p-loyal ' + loyal + '">' + LOYAL_MARK[loyal] + '</span> ' : '') + esc(r.name) + '</td>' +
+        '<td>' + esc(formatPhone(r.phone)) + '</td><td class="wrap' + unpaid + '">' + lift + '</td>' +
+        '<td class="wrap">' + esc(lessonText(r)) + '</td></tr>';
     }).join('') + '</tbody></table>';
 }
 
@@ -1619,6 +1650,7 @@ async function openEditor(existing, prefill) {
           '<label>도착시간<select name="visit_time">' + timeOptions(r.visit_time) + '</select></label>' +
         '</div>' +
         '<p class="notice" id="nol-notice" hidden></p>' +
+        '<div class="checks" id="notify-row"><label><input type="checkbox" name="send_notice" checked> 고객에게 안내 문자 보내기</label></div>' +
       '</section>' +
       '<section class="panel"><h3>인원 정보</h3>' +
         (legacyItems.length ? '<div class="notice info">예전 사이트 권종: ' + legacyItems.map(function (it) {
@@ -1654,7 +1686,6 @@ async function openEditor(existing, prefill) {
       '<section class="panel">' +
         '<label>고객 요청사항<textarea name="memo">' + esc(r.memo || '') + '</textarea></label>' +
         '<label>직원 메모<textarea name="admin_memo">' + esc(r.admin_memo || '') + '</textarea></label>' +
-        (!existing ? '<div class="checks" id="notify-row"><label><input type="checkbox" name="send_notice" checked> 고객에게 안내 문자 보내기</label></div>' : '') +
       '</section>' +
       (existing ? '<section class="panel" id="extra-panel"><h3>기록</h3><div class="history" id="history">불러오는 중...</div></section>' : '') +
     '</div>' +
@@ -1697,8 +1728,6 @@ async function openEditor(existing, prefill) {
     field('deposit_status').innerHTML = statuses.map(function (s) { return '<option' + (s === cur ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('');
     var nol = isNolleowa(sid);
     sheet.classList.toggle('is-nol', nol);
-    var notifyRow = $('#notify-row', sheet);
-    if (notifyRow) notifyRow.hidden = !(nol || storeSmsOn(sid));
     // 강습 입금 요청 문자는 국가대표만
     $('#lesson-sms-row', sheet).hidden = sid !== NATIONAL_STORE_ID;
     if (sid !== NATIONAL_STORE_ID) field('lesson_sms').checked = false;
@@ -1738,20 +1767,25 @@ async function openEditor(existing, prefill) {
     }
     toast(row.name + '님께 강습 입금 요청 문자를 보냈습니다.');
   }
+  // 이미 등록된 예약에서 지금 고른 예약상태로 저장하면 고객에게 나가는 안내 (휴지통 예약은 보내지 않음)
+  function changeNotice() {
+    return existing && !existing.deleted_at ? statusNotice(currentStore(), existing.deposit_status, field('deposit_status').value) : '';
+  }
   function syncNotice() {
     field('deposit_status').className = 'dep ' + depClass(field('deposit_status').value);
     var box = $('#nol-notice', sheet);
     var next = field('deposit_status').value;
     var msg = '';
     var sid = currentStore();
+    var notice = changeNotice();
+    var send = field('send_notice').checked;
+    // 안내 문자 보내기 체크: 새 예약은 안내가 나가는 매장이면 늘, 등록된 예약은 상태를 바꿔 안내가 나갈 때만 보인다
+    $('#notify-row', sheet).hidden = existing ? !notice : !(isNolleowa(sid) || storeSmsOn(sid));
     if (lessonSmsChecked() && next === '미입금') {
       msg = '저장하면 고객에게 강습 입금 요청 문자(강습료 + 예약금 50,000원)가 나갑니다.' + (existing ? '' : ' 계좌를 함께 안내하므로 입금 안내 문자는 따로 보내지 않습니다.');
-    } else if (isNolleowa(sid)) {
-      if (existing && next !== existing.deposit_status && next === '예약 완료') msg = '저장하면 고객에게 예약 확정 안내(알림톡)가 나갑니다.';
-      if (existing && next !== existing.deposit_status && next === '취소') msg = '저장하면 고객에게 취소 안내(알림톡)가 나갑니다.';
-    } else if (storeSmsOn(sid) && existing && sendsConfirmSms(sid, existing.deposit_status, next)) {
-      msg = '저장하면 고객에게 예약 완료 안내 문자가 나갑니다.';
-    } else if (storeSmsOn(sid) && !existing && field('send_notice').checked) {
+    } else if (existing) {
+      if (notice) msg = send ? '저장하면 고객에게 ' + notice + '가 나갑니다.' : '고객 안내를 보내지 않고 저장합니다.';
+    } else if (storeSmsOn(sid) && send) {
       if (next === '미입금') msg = '저장하면 고객에게 입금 안내 문자(계좌 안내)가 나갑니다.';
       if (sendsConfirmSms(sid, null, next)) msg = '저장하면 고객에게 예약 완료 안내 문자가 나갑니다.';
     }
@@ -1954,15 +1988,17 @@ async function openEditor(existing, prefill) {
     var savedId = existing ? existing.id : null;
     try {
       if (existing) {
-        if (!(await confirmStatusChange(sid, existing.deposit_status, row.deposit_status))) return;
-        var upd = await db.from('reservations').update(row).eq('id', existing.id);
+        // 상태를 바꿔 고객 안내가 나가는 저장: '고객에게 안내 문자 보내기' 체크를 풀었으면 안내 없이 저장한다
+        var notice = changeNotice();
+        var quiet = !!notice && !field('send_notice').checked;
+        var toTrash = cancelled && !existing.deleted_at;
+        var sendText = notice && !quiet ? '저장하면 고객에게 ' + notice + '가 ' : '';
+        if (toTrash && !confirm((sendText ? sendText + '나가고, ' : '') + '예약은 휴지통으로 옮겨집니다. 취소할까요?')) return;
+        if (!toTrash && sendText && !confirm(sendText + '나갑니다. 저장할까요?')) return;
+        var upd = await saveReservation(existing.id, row, quiet, toTrash);
         if (upd.error) throw upd.error;
         if (existing.source === 'legacy' && liftDirty) await db.from('reservation_items').delete().eq('reservation_id', existing.id);
-        if (cancelled && !existing.deleted_at) {
-          var moved = await moveToTrash(existing.id);
-          if (moved.error) throw moved.error;
-        }
-        toast(cancelled ? '취소해서 휴지통으로 옮겼습니다.' : '저장했습니다.');
+        toast((cancelled ? '취소해서 휴지통으로 옮겼습니다.' : '저장했습니다.') + (quiet ? ' (안내 보내지 않음)' : ''));
       } else {
         var dup = await db.from('reservations').select('id').eq('store_id', sid).eq('phone_norm', digits(row.phone)).eq('visit_date', date).is('deleted_at', null);
         if (digits(row.phone) && dup.data && dup.data.length && !confirm('같은 날 같은 전화번호 예약이 이미 있습니다. 그래도 등록할까요?')) return;
