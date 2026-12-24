@@ -1778,8 +1778,8 @@ async function openEditor(existing, prefill) {
     var sid = currentStore();
     var notice = changeNotice();
     var send = field('send_notice').checked;
-    // 안내 문자 보내기 체크: 새 예약은 안내가 나가는 매장이면 늘, 등록된 예약은 상태를 바꿔 안내가 나갈 때만 보인다
-    $('#notify-row', sheet).hidden = existing ? !notice : !(isNolleowa(sid) || storeSmsOn(sid));
+    // 안내 문자 보내기 체크는 늘 보인다. 풀고 저장하면 이번 저장으로 나갈 기본 안내(입금 안내·예약 완료 안내·알림톡)를 보내지 않는다
+    $('#notify-row', sheet).hidden = false;
     if (lessonSmsChecked() && next === '미입금') {
       msg = '저장하면 고객에게 강습 입금 요청 문자(강습료 + 예약금 50,000원)가 나갑니다.' + (existing ? '' : ' 계좌를 함께 안내하므로 입금 안내 문자는 따로 보내지 않습니다.');
     } else if (existing) {
@@ -2007,22 +2007,35 @@ async function openEditor(existing, prefill) {
         row.checked_by = state.me.name;
         // 강습 입금 요청 문자에 계좌가 들어가므로 그때는 입금 안내 문자를 따로 보내지 않는다
         var silent = (isNolleowa(sid) || storeSmsOn(sid)) && (!field('send_notice').checked || lessonSms);
+        // 등록 뒤 확인 창에 적을 고객 안내
+        var noticeText = '보내지 않음';
+        if (cancelled) noticeText = '보내지 않음 (취소로 등록해 휴지통에 넣음)';
+        else if (lessonSms) noticeText = '강습 입금 요청 문자';
+        else if (silent) noticeText = '보내지 않음 (체크 해제)';
+        else if (isNolleowa(sid)) noticeText = '예약 접수 안내(알림톡)' + (row.deposit_status === '예약 완료' ? ' · 예약 확정 안내(알림톡)' : '');
+        else if (storeSmsOn(sid) && row.deposit_status === '미입금') noticeText = '입금 안내 문자(계좌 안내)';
+        else if (storeSmsOn(sid) && sendsConfirmSms(sid, null, row.deposit_status)) noticeText = '예약 완료 안내 문자';
+        var saved;
         if (cancelled) {
           // 처음부터 취소로 등록하면 바로 휴지통에 넣는다 (고객 알림 없음)
           row.deleted_at = new Date().toISOString();
-          var insC = await db.from('reservations').insert(row);
+          var insC = await db.from('reservations').insert(row).select('*').single();
           if (insC.error) throw insC.error;
+          saved = insC.data;
         } else if (silent) {
           // 휴지통 상태로 저장하면 알림이 나가지 않는다. 바로 꺼낸다 (놀러와 관리자와 같은 방식).
           row.deleted_at = new Date().toISOString();
-          var ins = await db.from('reservations').insert(row).select('id').single();
+          var ins = await db.from('reservations').insert(row).select('*').single();
           if (ins.error) throw ins.error;
           savedId = ins.data.id;
           var back = await db.from('reservations').update({ deleted_at: null }).eq('id', ins.data.id);
           if (back.error) throw back.error;
+          saved = Object.assign(ins.data, { deleted_at: null });
         } else {
-          var ins2 = await db.from('reservations').insert(row);
+          var ins2 = await db.from('reservations').insert(row).select('*').single();
           if (ins2.error) throw ins2.error;
+          saved = ins2.data;
+          savedId = saved.id;
         }
         toast(store(sid).name + ' ' + name + ' 예약을 등록했습니다.');
         if (date < state.from || date > state.to) { state.from = date; state.to = date; }
@@ -2035,6 +2048,8 @@ async function openEditor(existing, prefill) {
       }
       if (lessonSms) await sendLessonSms(savedId, row, lessons);
       sheet.close();
+      // 새 예약: 저장된 내용을 한 번 더 보여 주어 직원이 잘 들어갔는지 확인하게 한다
+      if (saved) showSavedSummary(saved, noticeText);
     } catch (err) {
       fail(err);
     } finally {
@@ -2055,44 +2070,86 @@ var FIELD_LABEL = {
 };
 var LOG_HIDDEN = ['phone_norm', 'base_price', 'lift_prices', 'checked_by', 'status', 'cancelled_at', 'cancelled_by', 'helmet_own'];
 
-// 이용 일정: 같은 고객(같은 매장·같은 번호)이 날짜를 이어서 예약했으면 (예: 25·26·27일) 예약 수정 화면 맨 위에 그 날들을 모두 보여 준다.
-// 예약은 날짜마다 한 건씩 저장되므로, 하루도 끊기지 않고 이어지는 날짜까지만 묶는다. 다른 날을 누르면 그날 예약을 연다.
+// 새 예약을 등록한 뒤 저장된 내용을 창으로 보여 준다. '수정하기'를 누르면 그 예약을 바로 연다.
+function showSavedSummary(r, noticeText) {
+  var people = reservationLines(r, { items: {}, visits: {} }).map(function (l) { return l.label + ' ' + peopleText(l.adult, l.child); });
+  if (r.nolift_adult || r.nolift_child) people.push('리프트권 미필요 ' + peopleText(r.nolift_adult, r.nolift_child));
+  var items = [
+    ['매장', store(r.store_id).name],
+    ['이름', r.name],
+    ['전화', formatPhone(r.phone) || '없음'],
+    ['이용일', dateLabel(r.visit_date) + ' · ' + dayInfo(r.visit_date).label],
+    ['도착시간', r.visit_time || '미정'],
+    ['인원', people.join('\n') || '없음'],
+    ['강습', lessonText(r) || '없음'],
+    ['예약상태', r.deposit_status],
+    ['요청사항', r.memo],
+    ['직원 메모', r.admin_memo],
+    ['고객 안내', noticeText]
+  ].filter(function (it) { return it[1]; });
+  var dlg = $('#done-dialog');
+  if (!dlg) {
+    dlg = document.createElement('dialog');
+    dlg.id = 'done-dialog';
+    dlg.className = 'ask done';
+    document.body.appendChild(dlg);
+  }
+  dlg.innerHTML = '<form method="dialog"><h2>예약 등록 완료</h2>' +
+    '<dl class="done-list">' + items.map(function (it) {
+      return '<dt>' + esc(it[0]) + '</dt><dd' + (it[0] === '예약상태' ? ' class="dep ' + depClass(it[1]) + '"' : '') + '>' + esc(it[1]) + '</dd>';
+    }).join('') + '</dl>' +
+    '<div class="ask-foot">' + (r.deleted_at ? '' : '<button class="btn" value="edit">수정하기</button>') +
+      '<button class="btn primary" value="ok" autofocus>확인</button></div></form>';
+  dlg.returnValue = '';
+  dlg.showModal();
+  dlg.addEventListener('close', function () { if (dlg.returnValue === 'edit') openEditor(r, null); }, { once: true });
+}
+
+// 예약 이력: 예약 수정 화면 맨 위에 같은 고객(같은 매장·같은 번호)의 예약을 늘 보여 준다 (이용일 최근순, 최대 12건).
+// 날짜를 이어서 예약했으면 (예: 25·26·27일) 그 기간을 제목에 적고 해당 줄을 표시한다. 다른 예약을 누르면 그 예약을 연다.
+var HISTORY_LIMIT = 12;
 async function loadStay(r, sheet, formChanged) {
   var box = $('#stay-box', sheet);
   if (!box || !r.phone_norm) return;
-  var res = await db.from('reservations').select('*').eq('store_id', r.store_id).eq('phone_norm', r.phone_norm).is('deleted_at', null)
-    .gte('visit_date', addDays(r.visit_date, -31)).lte('visit_date', addDays(r.visit_date, 31))
-    .order('visit_date').order('visit_time');
+  var res = await db.from('reservations').select('*', { count: 'exact' }).eq('store_id', r.store_id).eq('phone_norm', r.phone_norm).is('deleted_at', null)
+    .order('visit_date', { ascending: false }).order('visit_time').limit(HISTORY_LIMIT);
   if (res.error) return console.warn(res.error);
-  var dates = Array.from(new Set(res.data.map(function (x) { return x.visit_date; })));
+  var list = res.data;
+  // 오래된 예약을 열었으면 최근 12건에 없을 수 있으니 보고 있는 예약도 넣는다
+  if (!list.some(function (x) { return x.id === r.id; })) list = list.concat([r]);
+  var dates = Array.from(new Set(list.map(function (x) { return x.visit_date; }))).sort();
   var at = dates.indexOf(r.visit_date);
-  if (at < 0) return;
   var first = at, last = at;
   while (first > 0 && daysBetween(dates[first - 1], dates[first]) === 1) first--;
   while (last < dates.length - 1 && daysBetween(dates[last], dates[last + 1]) === 1) last++;
-  var stay = res.data.filter(function (x) { return x.visit_date >= dates[first] && x.visit_date <= dates[last]; });
-  if (stay.length < 2) return;
-  var extras = await loadExtras(stay);
-  if (!box.isConnected) return;
   var days = last - first + 1;
-  box.innerHTML = '<section class="panel stay"><h3>이용 일정 <span class="stay-range">' + esc(dateLabel(dates[first])) +
-      (days > 1 ? ' ~ ' + esc(dateLabel(dates[last])) + ' · ' + days + '일' : ' · 같은 날 ' + stay.length + '건') + '</span></h3>' +
-    '<div class="stay-list">' + stay.map(function (x) {
+  var sameDay = list.filter(function (x) { return x.visit_date === r.visit_date; }).length;
+  var extras = await loadExtras(list);
+  if (!box.isConnected) return;
+  var total = Math.max(res.count || 0, list.length);
+  box.innerHTML = '<section class="panel stay"><h3>예약 이력 <span class="stay-range">' + esc(store(r.store_id).name) + ' ' + total + '건' +
+      (days > 1 ? ' · 연속 이용 ' + esc(dateLabel(dates[first])) + ' ~ ' + esc(dateLabel(dates[last])) + ' (' + days + '일)' : sameDay > 1 ? ' · 같은 날 ' + sameDay + '건' : '') + '</span></h3>' +
+    '<div class="stay-list">' + list.map(function (x) {
       var here = x.id === r.id;
-      return '<button type="button" class="stay-row' + (here ? ' current' : '') + (isCancelled(x) ? ' cancelled' : '') + '" data-stay-id="' + esc(x.id) + '"' + (here ? ' aria-current="true"' : '') + '>' +
-        '<span class="stay-when"><span class="stay-date' + (dayInfo(x.visit_date).weekend ? ' weekend' : '') + '">' + esc(dateLabel(x.visit_date)) + '</span>' +
+      var inStay = days > 1 && x.visit_date >= dates[first] && x.visit_date <= dates[last];
+      // 지난 시즌처럼 반년 넘게 떨어진 예약은 연도를 붙인다 (예: 25년 12월 20일)
+      var yearMark = Math.abs(daysBetween(r.visit_date, x.visit_date)) > 180 ? x.visit_date.slice(2, 4) + '년 ' : '';
+      return '<button type="button" class="stay-row' + (here ? ' current' : '') + (inStay ? ' in-stay' : '') + (isCancelled(x) ? ' cancelled' : '') + '" data-stay-id="' + esc(x.id) + '"' + (here ? ' aria-current="true"' : '') + '>' +
+        '<span class="stay-when"><span class="stay-date' + (dayInfo(x.visit_date).weekend ? ' weekend' : '') + '">' + esc(yearMark + dateLabel(x.visit_date)) + '</span>' +
           '<span class="stay-time">' + esc(x.visit_time || '미정') + '</span>' + (here ? '<span class="stay-here">보는 중</span>' : '') + '</span>' +
         '<span class="stay-items">' + (itemChips(x, extras).join('') || '<span class="muted">항목 없음</span>') + '</span>' +
         '<span class="dep ' + depClass(x.deposit_status) + '">' + esc(x.deposit_status) + '</span>' +
       '</button>';
     }).join('') + '</div>' +
+    (list.length === 1 ? '<p class="muted">이 매장의 다른 예약이 없습니다.</p>' : '') +
+    (total > list.length ? '<p class="muted">최근 ' + HISTORY_LIMIT + '건만 보여 줍니다.</p>' : '') +
     '<button type="button" class="btn small" id="stay-all">이 고객 전체 예약 내역</button></section>';
   function leaveOk(where) {
     return !formChanged() || confirm('저장하지 않은 수정 내용이 있습니다. 저장하지 않고 ' + where + '(으)로 넘어갈까요?');
   }
   $all('[data-stay-id]', box).forEach(function (b) {
     b.addEventListener('click', function () {
-      var target = stay.find(function (x) { return x.id === b.dataset.stayId; });
+      var target = list.find(function (x) { return x.id === b.dataset.stayId; });
       if (target.id === r.id || !leaveOk(dateLabel(target.visit_date) + ' 예약')) return;
       openEditor(target, null);
     });

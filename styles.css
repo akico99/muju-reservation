@@ -188,6 +188,13 @@ label > select.dep { border-radius: 10px; font-size: 17px; }
 .ask p { margin: 0; }
 .ask-msg { font-size: 17px; line-height: 1.6; }
 .ask-foot { display: flex; justify-content: flex-end; gap: 8px; }
+/* 새 예약 등록 뒤 확인 창 */
+.ask.done { width: min(460px, 94vw); }
+.done h2 { margin: 0; font-size: 20px; }
+.done-list { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; margin: 0; font-size: 16px; }
+.done-list dt { color: var(--muted); font-weight: 600; }
+.done-list dd { margin: 0; font-weight: 700; white-space: pre-line; overflow-wrap: anywhere; }
+.done-list dd.dep { justify-self: start; }
 .sheet-head { position: sticky; top: 0; z-index: 2; background: var(--card); padding: 14px 18px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); }
 .sheet-head h2 { margin: 0; font-size: 20px; margin-right: auto; }
 .sheet-head a.btn { text-decoration: none; color: var(--ink); }
@@ -214,6 +221,7 @@ label > select.dep { border-radius: 10px; font-size: 17px; }
 .stay-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; text-align: left; cursor: pointer; }
 .stay-row:hover { border-color: var(--accent); }
 .stay-row.current { background: var(--accent-soft); border-color: var(--accent); cursor: default; }
+.stay-row.in-stay:not(.current) { border-left: 5px solid var(--accent); }
 .stay-when { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 11.5em; }
 .stay-date { font-size: 17px; font-weight: 800; }
 .stay-date.weekend { color: #b3261e; }
