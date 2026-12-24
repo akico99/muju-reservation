@@ -210,6 +210,8 @@ label > select.dep { border-radius: 10px; font-size: 17px; }
 .price-table th:first-child { width: 80px; }
 .price-table input { width: 100%; max-width: 120px; min-width: 0; }
 .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+/* 예약 등록·수정: 안내 문자 체크를 예약상태 칸(오른쪽) 위에 붙인다 */
+.checks.notify-top { justify-content: flex-end; margin-bottom: -6px; }
 .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .notice { background: var(--warn-soft); border-radius: 10px; padding: 10px 12px; font-size: 15px; }
 .notice.info { background: var(--accent-soft); }

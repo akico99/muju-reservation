@@ -1635,10 +1635,13 @@ async function openEditor(existing, prefill) {
       (prefill && prefill.source && prefill.source !== 'staff' ? '<p class="notice info">' + esc(SOURCE_LABEL[prefill.source] || prefill.source) + '에서 넘어온 내용입니다. 확인 후 저장하세요.' +
         (prefill.homepage_url ? ' <a href="' + esc(prefill.homepage_url) + '" target="_blank" rel="noopener">원문 보기</a>' : '') + '</p>' : '') +
       '<section class="panel">' +
+        // 안내 문자 보내기 체크는 예약상태 칸 바로 위에 둔다 (상태를 바꾸면서 문자 여부를 같이 고르도록)
+        '<div class="checks notify-top" id="notify-row"><label><input type="checkbox" name="send_notice" checked> 고객에게 안내 문자 보내기</label></div>' +
         '<div class="grid2">' +
           '<label>매장<select name="store_id"' + (existing ? ' disabled' : '') + '>' + storeOptions + '</select></label>' +
           '<label>예약상태<select name="deposit_status"></select></label>' +
         '</div>' +
+        '<p class="notice" id="nol-notice" hidden></p>' +
         '<div class="grid2">' +
           '<label>이름<input name="name" required value="' + esc(r.name || '') + '"></label>' +
           '<label>전화번호<input name="phone" type="tel" inputmode="tel" value="' + esc(formatPhone(r.phone || '')) + '"></label>' +
@@ -1648,8 +1651,6 @@ async function openEditor(existing, prefill) {
           '<label>이용일<input name="visit_date" type="date" required value="' + esc(r.visit_date || '') + '"><span id="day-type" class="muted"></span></label>' +
           '<label>도착시간<select name="visit_time">' + timeOptions(r.visit_time) + '</select></label>' +
         '</div>' +
-        '<p class="notice" id="nol-notice" hidden></p>' +
-        '<div class="checks" id="notify-row"><label><input type="checkbox" name="send_notice" checked> 고객에게 안내 문자 보내기</label></div>' +
       '</section>' +
       '<section class="panel"><h3>인원 정보</h3>' +
         (legacyItems.length ? '<div class="notice info">예전 사이트 권종: ' + legacyItems.map(function (it) {
