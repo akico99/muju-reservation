@@ -2121,12 +2121,18 @@ async function loadHistory(r, sheet) {
       (m.error ? ' ' + esc(m.error) : '') + '<br><span class="muted">' + esc(m.body) + '</span></div>';
   }).join('');
   var lines = logs.map(function (l) {
-    var changes = l.changes ? Object.keys(l.changes).filter(function (k) { return LOG_HIDDEN.indexOf(k) < 0; }).map(function (k) {
-      var v = l.changes[k];
-      function show(x) { return x == null || x === '' ? '없음' : (typeof x === 'object' ? JSON.stringify(x) : String(x)); }
+    var c = l.changes || {};
+    // 강습은 글자(lesson)와 팀 목록(lessons)이 함께 바뀌어 기록된다. 글자가 함께 바뀌었으면 글자만 보여 주고,
+    // 팀 목록만 바뀐 기록(놀러와, 레벨만 바꾼 경우)은 팀 목록을 '야간스키 Lv1 2명' 같은 글자로 바꿔 보여 준다
+    var changes = Object.keys(c).filter(function (k) { return LOG_HIDDEN.indexOf(k) < 0 && !(k === 'lessons' && c.lesson); }).map(function (k) {
+      var v = c[k];
+      function show(x) {
+        if (k === 'lessons' && Array.isArray(x)) x = nolLessons({ lessons: x }).map(function (t) { return lessonLabel(t, true); }).join(', ');
+        return x == null || x === '' ? '없음' : (typeof x === 'object' ? JSON.stringify(x) : String(x));
+      }
       if (k === 'checked_at' || k === 'deleted_at') return (FIELD_LABEL[k] || k);
       return (FIELD_LABEL[k] || k) + ' ' + show(v[0]) + ' → ' + show(v[1]);
-    }).join(', ') : '';
+    }).join(', ');
     return '<div><b>' + esc(l.action) + '</b> ' + esc(l.actor || '') + ' <span class="muted">' + esc(new Date(l.created_at).toLocaleString('ko-KR')) + '</span>' + (changes ? '<br>' + esc(changes) : '') + '</div>';
   }).join('');
   var meta = '<div class="muted">등록: ' + esc(r.created_by || '') + ' ' + esc(new Date(r.created_at).toLocaleString('ko-KR')) +
