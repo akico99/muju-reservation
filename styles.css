@@ -477,6 +477,12 @@ label > .stepper { align-self: flex-start; }
   .print-table .c-phone { width: 16%; }
   .print-table .c-lift { width: 34%; }
   .print-table .c-lesson { width: 18%; }
+  /* 매장 탭 인쇄: 예약상태·메모 칸이 붙는 명단 (메모 칸은 남는 너비 20%) */
+  .print-table.with-status .c-name { width: 12%; }
+  .print-table.with-status .c-phone { width: 14%; }
+  .print-table.with-status .c-lift { width: 20%; }
+  .print-table.with-status .c-lesson { width: 10%; }
+  .print-table.with-status .c-dep { width: 9%; }
   /* 미입금 예약: 이름과 인원을 빨간 글씨로 */
   .p-unpaid { color: #c62828; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   /* 전체 매장 인쇄: 매장마다 새 장은 그대로 두고, 매장별 [요약 + 명단]을 반 크기로 줄인다 (줄 높이 절반) */

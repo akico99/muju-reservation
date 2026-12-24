@@ -788,15 +788,15 @@ function statusOptions() {
   return list.map(function (s) { return '<option' + (s === state.statusFilter ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('');
 }
 
-// 인쇄: 전체 매장이면 첫 장에 전체 요약만, 다음 장부터 매장마다 새 장에 [매장 요약 + 명단].
-// 한 매장이면 [요약 + 명단] 한 묶음. 명단은 목록에 보이는 예약(상태·검색 반영)에서 취소 건을 뺀 것.
+// 인쇄: 전체 매장이면 첫 장에 전체 요약만, 다음 장부터 매장마다 새 장에 [매장 요약 + 명단(예약상태·메모 칸 없음)].
+// 한 매장이면 [요약 + 명단(예약상태·메모 칸 있음)] 한 묶음. 명단은 목록에 보이는 예약(상태·검색 반영)에서 취소 건을 뺀 것.
 function renderPrint(rows, printRows, extras) {
   var period = state.from === state.to ? dateLabel(state.from) : dateLabel(state.from) + ' ~ ' + dateLabel(state.to);
   var legend = '<span class="p-legend"><span class="p-loyal high">●</span>3회 이상 <span class="p-loyal mid">◑</span>2회 <span class="p-loyal low">○</span>1회 · <span class="p-unpaid">빨간 글씨</span> 미입금</span>';
   // half: 전체 매장 인쇄의 매장별 장. 매장마다 새 장에서 시작하고, 명단을 반 크기로 줄여 찍는다
   function page(title, sumRows, listRows, half) {
     return '<section class="print-page' + (half ? ' half' : '') + '"><h1 class="print-title">' + esc(period + ' · ' + title) + '</h1>' + summaryHtml(sumRows, extras) +
-      (listRows ? (listRows.length ? legend + printTableHtml(listRows, extras) : '<p class="muted">인쇄할 예약이 없습니다.</p>') : '') + '</section>';
+      (listRows ? (listRows.length ? legend + printTableHtml(listRows, extras, !half) : '<p class="muted">인쇄할 예약이 없습니다.</p>') : '') + '</section>';
   }
   var html;
   if (state.storeFilter === 'all') {
@@ -812,24 +812,31 @@ function renderPrint(rows, printRows, extras) {
 }
 
 // 인쇄 명단: A4 세로에 한 줄 한 건. 번호는 장마다 1부터. 인원은 리프트권마다 한 줄. 이름 앞 기호는 그 매장 방문 횟수.
-// 예약상태·메모 칸은 없고, 미입금 예약은 이름과 인원을 빨간 글씨로 표시한다.
-function printTableHtml(rows, extras) {
+// 미입금 예약은 이름과 인원을 빨간 글씨로 표시한다. 예약상태·메모 칸은 매장 탭 인쇄(withStatusMemo)에만 넣는다.
+function printTableHtml(rows, extras, withStatusMemo) {
   var showDate = state.from !== state.to;
   var LOYAL_MARK = { high: '●', mid: '◑', low: '○', none: '' };
-  return '<table class="print-table"><colgroup><col class="c-no"><col class="c-time">' +
-    '<col class="c-name"><col class="c-phone"><col class="c-lift"><col class="c-lesson"></colgroup>' +
+  return '<table class="print-table' + (withStatusMemo ? ' with-status' : '') + '"><colgroup><col class="c-no"><col class="c-time">' +
+    '<col class="c-name"><col class="c-phone"><col class="c-lift"><col class="c-lesson">' +
+    (withStatusMemo ? '<col class="c-dep"><col class="c-memo">' : '') + '</colgroup>' +
     '<thead><tr><th>번호</th><th>' + (showDate ? '날짜·시간' : '시간') + '</th>' +
-    '<th>이름</th><th>전화</th><th>인원</th><th>강습</th></tr></thead><tbody>' +
+    '<th>이름</th><th>전화</th><th>인원</th><th>강습</th>' + (withStatusMemo ? '<th>예약상태</th><th>메모</th>' : '') + '</tr></thead><tbody>' +
     rows.map(function (r, i) {
       var lift = reservationLines(r, extras).map(function (l) { return esc(l.label.replace('시간권', 'h') + ' ' + peopleText(l.adult, l.child)); })
         .concat(r.nolift_adult || r.nolift_child ? [esc('리프트권 미필요 ' + peopleText(r.nolift_adult, r.nolift_child))] : []).join('<br>');
       var when = (showDate ? Number(r.visit_date.slice(5, 7)) + '/' + Number(r.visit_date.slice(8, 10)) + ' ' : '') + (r.visit_time || '');
       var loyal = loyaltyClass(extras.visits[r.store_id + '|' + r.phone_norm] || 0);
       var unpaid = UNPAID_STATUSES.indexOf(r.deposit_status) >= 0 ? ' p-unpaid' : '';
+      var statusMemo = '';
+      if (withStatusMemo) {
+        var status = depClass(r.deposit_status) === 'unpaid' ? '<b>' + esc(r.deposit_status) + '</b>' : esc(r.deposit_status);
+        var memo = [r.memo, r.admin_memo].filter(Boolean).join(' / ');
+        statusMemo = '<td class="wrap">' + status + '</td><td class="wrap">' + esc(memo) + '</td>';
+      }
       return '<tr><td class="num">' + (i + 1) + '</td><td>' + esc(when) + '</td>' +
         '<td class="wrap' + unpaid + '">' + (LOYAL_MARK[loyal] ? '<span class="p-loyal ' + loyal + '">' + LOYAL_MARK[loyal] + '</span> ' : '') + esc(r.name) + '</td>' +
         '<td>' + esc(formatPhone(r.phone)) + '</td><td class="wrap' + unpaid + '">' + lift + '</td>' +
-        '<td class="wrap">' + esc(lessonText(r)) + '</td></tr>';
+        '<td class="wrap">' + esc(lessonText(r)) + '</td>' + statusMemo + '</tr>';
     }).join('') + '</tbody></table>';
 }
 
