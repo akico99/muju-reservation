@@ -118,6 +118,7 @@ main { padding: 18px 20px; max-width: 1280px; margin: 0 auto; padding-bottom: 10
 .res.cancelled .res-name, .res.cancelled .res-phone, .res.cancelled .res-time { text-decoration: line-through; text-decoration-thickness: 2px; color: var(--muted); }
 .res.cancelled .res-items, .res.cancelled .res-memo, .res.cancelled .res-price { opacity: .5; }
 .res-time { grid-area: time; align-self: start; display: flex; align-items: flex-start; gap: 8px; font-size: 20px; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.res-time .prev-day { display: inline-block; color: #c62828; font-size: 16px; line-height: 1.15; white-space: nowrap; }
 .res-check { flex-direction: row; padding: 2px 0 0; cursor: pointer; }
 .res-date { display: block; font-size: 13px; color: var(--muted); font-weight: 600; margin-bottom: 2px; }
 .res-who { grid-area: who; min-width: 0; }
@@ -485,6 +486,10 @@ label > .stepper { align-self: flex-start; }
   .print-table.with-status .c-dep { width: 9%; }
   /* 미입금 예약: 이름과 인원을 빨간 글씨로 */
   .p-unpaid { color: #c62828; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  /* 매장 탭 인쇄의 Npay 예약: 이름·인원·예약상태를 녹색 글씨로 */
+  .p-npay { color: #13853a; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  /* 도착시간 전일이용자: 시간 칸을 빨간 글씨로 */
+  .p-prev-day { color: #c62828; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   /* 전체 매장 인쇄: 매장마다 새 장은 그대로 두고, 매장별 [요약 + 명단]을 반 크기로 줄인다 (줄 높이 절반) */
   .print-page.half .print-title { font-size: 13px; margin-bottom: 3px; }
   .print-page.half .summary { margin-bottom: 4px; }

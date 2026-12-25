@@ -134,6 +134,8 @@ var DEPOSIT_CLASS = {
   '취소': 'cancel'
 };
 function depClass(status) { return DEPOSIT_CLASS[status] || 'unpaid'; }
+// 도착시간 선택지 '전일이용자': 목록에서는 두 줄, 인쇄에서는 빨간 글씨로 표시
+var PREV_DAY_TIME = '전일이용자';
 // 매장의 예약상태 선택지. 예전 기록의 상태(이관된 '입금' 등)가 선택지에 없으면 그 값도 넣어 그대로 보이게 한다
 function statusChoices(storeId, current) {
   var list = store(storeId).deposit_statuses;
@@ -520,9 +522,11 @@ function cardHtml(r, extras, opts) {
     (opts.trash ? '<button class="btn small" data-action="restore">복원</button><button class="btn small danger" data-action="purge">완전 삭제</button>' : '') +
     (opts.showCreated ? '<span class="muted small-text">' + esc(timeKST(r.created_at) + ' 등록' + (r.created_by ? ' · ' + r.created_by : '')) + '</span>' : '');
   var check = opts.selectable ? '<label class="res-check"><input type="checkbox" data-select aria-label="' + esc(r.name) + ' 선택"' + (state.selected[r.id] ? ' checked' : '') + '></label>' : '';
+  // 전일이용자는 좁은 시간 칸에 두 줄로 빨갛게 표시한다
+  var timeText = r.visit_time === PREV_DAY_TIME ? '<span class="prev-day">전일<br>이용자</span>' : esc(r.visit_time || '미정');
   return '<article class="res' + (isCancelled(r) ? ' cancelled' : '') + (opts.selectable ? ' selectable' : '') + (state.selected[r.id] ? ' is-selected' : '') +
     '" style="--store:' + esc(store(r.store_id).color) + '" data-id="' + esc(r.id) + '">' +
-    '<div class="res-time">' + check + '<span>' + (opts.showDate ? '<span class="res-date">' + esc(dateLabel(r.visit_date)) + '</span>' : '') + esc(r.visit_time || '미정') + '</span></div>' +
+    '<div class="res-time">' + check + '<span>' + (opts.showDate ? '<span class="res-date">' + esc(dateLabel(r.visit_date)) + '</span>' : '') + timeText + '</span></div>' +
     '<div class="res-who">' +
       '<div class="res-name-line"><span class="loyal ' + loyaltyClass(visits) + '" title="' + esc(loyaltyLabel(visits)) + '"></span>' +
         '<span class="res-name">' + esc(r.name) + '</span>' + tags + '</div>' +
@@ -792,11 +796,14 @@ function statusOptions() {
 // 한 매장이면 [요약 + 명단(예약상태·메모 칸 있음)] 한 묶음. 명단은 목록에 보이는 예약(상태·검색 반영)에서 취소 건을 뺀 것.
 function renderPrint(rows, printRows, extras) {
   var period = state.from === state.to ? dateLabel(state.from) : dateLabel(state.from) + ' ~ ' + dateLabel(state.to);
-  var legend = '<span class="p-legend"><span class="p-loyal high">●</span>3회 이상 <span class="p-loyal mid">◑</span>2회 <span class="p-loyal low">○</span>1회 · <span class="p-unpaid">빨간 글씨</span> 미입금</span>';
+  var legendMarks = '<span class="p-loyal high">●</span>3회 이상 <span class="p-loyal mid">◑</span>2회 <span class="p-loyal low">○</span>1회 · <span class="p-unpaid">빨간 글씨</span> 미입금';
+  var legend = '<span class="p-legend">' + legendMarks + '</span>';
+  // 매장 탭 인쇄는 Npay도 녹색으로 구분한다
+  var storeLegend = '<span class="p-legend">' + legendMarks + ' · <span class="p-npay">녹색 글씨</span> Npay</span>';
   // half: 전체 매장 인쇄의 매장별 장. 매장마다 새 장에서 시작하고, 명단을 반 크기로 줄여 찍는다
   function page(title, sumRows, listRows, half) {
     return '<section class="print-page' + (half ? ' half' : '') + '"><h1 class="print-title">' + esc(period + ' · ' + title) + '</h1>' + summaryHtml(sumRows, extras) +
-      (listRows ? (listRows.length ? legend + printTableHtml(listRows, extras, !half) : '<p class="muted">인쇄할 예약이 없습니다.</p>') : '') + '</section>';
+      (listRows ? (listRows.length ? (half ? legend : storeLegend) + printTableHtml(listRows, extras, !half) : '<p class="muted">인쇄할 예약이 없습니다.</p>') : '') + '</section>';
   }
   var html;
   if (state.storeFilter === 'all') {
@@ -812,7 +819,8 @@ function renderPrint(rows, printRows, extras) {
 }
 
 // 인쇄 명단: A4 세로에 한 줄 한 건. 번호는 장마다 1부터. 인원은 리프트권마다 한 줄. 이름 앞 기호는 그 매장 방문 횟수.
-// 미입금 예약은 이름과 인원을 빨간 글씨로 표시한다. 예약상태·메모 칸은 매장 탭 인쇄(withStatusMemo)에만 넣는다.
+// 미입금 예약은 이름과 인원을 빨간 글씨로, 전일이용자는 시간을 빨간 글씨로 표시한다.
+// 매장 탭 인쇄(withStatusMemo)에만 예약상태·메모 칸을 넣고, Npay 예약은 이름·인원·예약상태를 녹색 글씨로 표시한다.
 function printTableHtml(rows, extras, withStatusMemo) {
   var showDate = state.from !== state.to;
   var LOYAL_MARK = { high: '●', mid: '◑', low: '○', none: '' };
@@ -826,16 +834,18 @@ function printTableHtml(rows, extras, withStatusMemo) {
         .concat(r.nolift_adult || r.nolift_child ? [esc('리프트권 미필요 ' + peopleText(r.nolift_adult, r.nolift_child))] : []).join('<br>');
       var when = (showDate ? Number(r.visit_date.slice(5, 7)) + '/' + Number(r.visit_date.slice(8, 10)) + ' ' : '') + (r.visit_time || '');
       var loyal = loyaltyClass(extras.visits[r.store_id + '|' + r.phone_norm] || 0);
-      var unpaid = UNPAID_STATUSES.indexOf(r.deposit_status) >= 0 ? ' p-unpaid' : '';
+      var tone = '';
+      if (UNPAID_STATUSES.indexOf(r.deposit_status) >= 0) tone = ' p-unpaid';
+      else if (withStatusMemo && r.deposit_status === 'Npay') tone = ' p-npay';
+      var prevDay = r.visit_time === PREV_DAY_TIME ? ' p-prev-day' : '';
       var statusMemo = '';
       if (withStatusMemo) {
-        var status = depClass(r.deposit_status) === 'unpaid' ? '<b>' + esc(r.deposit_status) + '</b>' : esc(r.deposit_status);
         var memo = [r.memo, r.admin_memo].filter(Boolean).join(' / ');
-        statusMemo = '<td class="wrap">' + status + '</td><td class="wrap">' + esc(memo) + '</td>';
+        statusMemo = '<td class="wrap' + tone + '">' + esc(r.deposit_status) + '</td><td class="wrap">' + esc(memo) + '</td>';
       }
-      return '<tr><td class="num">' + (i + 1) + '</td><td>' + esc(when) + '</td>' +
-        '<td class="wrap' + unpaid + '">' + (LOYAL_MARK[loyal] ? '<span class="p-loyal ' + loyal + '">' + LOYAL_MARK[loyal] + '</span> ' : '') + esc(r.name) + '</td>' +
-        '<td>' + esc(formatPhone(r.phone)) + '</td><td class="wrap' + unpaid + '">' + lift + '</td>' +
+      return '<tr><td class="num">' + (i + 1) + '</td><td class="wrap' + prevDay + '">' + esc(when) + '</td>' +
+        '<td class="wrap' + tone + '">' + (LOYAL_MARK[loyal] ? '<span class="p-loyal ' + loyal + '">' + LOYAL_MARK[loyal] + '</span> ' : '') + esc(r.name) + '</td>' +
+        '<td>' + esc(formatPhone(r.phone)) + '</td><td class="wrap' + tone + '">' + lift + '</td>' +
         '<td class="wrap">' + esc(lessonText(r)) + '</td>' + statusMemo + '</tr>';
     }).join('') + '</tbody></table>';
 }
@@ -1604,7 +1614,7 @@ function peopleRows(r) {
   return rows.length ? rows : [{ type: PEOPLE_TYPES[0][0], adult: 0, child: 0, comb: false }];
 }
 function timeOptions(selected) {
-  var list = ['시간 미정'];
+  var list = ['시간 미정', PREV_DAY_TIME];
   for (var h = 6; h <= 23; h += 1) list.push(String(h).padStart(2, '0') + ':00');
   if (selected && list.indexOf(selected) < 0) list.push(selected);
   return list.map(function (t) { return '<option' + (t === (selected || '시간 미정') ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('');
