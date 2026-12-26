@@ -710,6 +710,11 @@ async function renderDay() {
     .in('store_id', storeIdsForQuery()).order('visit_date').order('visit_time').order('created_at').limit(LIMIT);
   if (res.error) throw res.error;
   var rows = res.data;
+  // 같은 날에는 전일이용자를 맨 위로 (나머지는 도착시간·등록 순서 그대로). 목록과 인쇄가 이 순서를 쓴다
+  rows.sort(function (a, b) {
+    if (a.visit_date !== b.visit_date) return a.visit_date < b.visit_date ? -1 : 1;
+    return (b.visit_time === PREV_DAY_TIME) - (a.visit_time === PREV_DAY_TIME);
+  });
   var extras = await loadExtras(rows);
   // 불러오는 동안 다른 화면이나 기간으로 바뀌었으면 그리지 않는다
   if (!list.isConnected) return;
