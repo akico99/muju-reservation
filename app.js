@@ -805,7 +805,7 @@ function renderPrint(rows, printRows, extras) {
   var legend = '<span class="p-legend">' + legendMarks + '</span>';
   // 매장 탭 인쇄는 Npay도 녹색으로 구분한다
   var storeLegend = '<span class="p-legend">' + legendMarks + ' · <span class="p-npay">녹색 글씨</span> Npay</span>';
-  // half: 전체 매장 인쇄의 매장별 장. 매장마다 새 장에서 시작하고, 명단을 반 크기로 줄여 찍는다
+  // half: 전체 매장 인쇄의 매장별 장. 매장마다 새 장에서 시작하고, 명단을 작게 찍는다 (크기는 styles.css의 .print-page.half)
   function page(title, sumRows, listRows, half) {
     return '<section class="print-page' + (half ? ' half' : '') + '"><h1 class="print-title">' + esc(period + ' · ' + title) + '</h1>' + summaryHtml(sumRows, extras) +
       (listRows ? (listRows.length ? (half ? legend : storeLegend) + printTableHtml(listRows, extras, !half) : '<p class="muted">인쇄할 예약이 없습니다.</p>') : '') + '</section>';
@@ -848,7 +848,7 @@ function printTableHtml(rows, extras, withStatusMemo) {
         var memo = [r.memo, r.admin_memo].filter(Boolean).join(' / ');
         statusMemo = '<td class="wrap' + tone + '">' + esc(r.deposit_status) + '</td><td class="wrap">' + esc(memo) + '</td>';
       }
-      return '<tr><td class="num">' + (i + 1) + '</td><td class="wrap' + prevDay + '">' + esc(when) + '</td>' +
+      return '<tr><td class="num">' + (i + 1) + '</td><td class="wrap when' + prevDay + '">' + esc(when) + '</td>' +
         '<td class="wrap' + tone + '">' + (LOYAL_MARK[loyal] ? '<span class="p-loyal ' + loyal + '">' + LOYAL_MARK[loyal] + '</span> ' : '') + esc(r.name) + '</td>' +
         '<td>' + esc(formatPhone(r.phone)) + '</td><td class="wrap' + tone + '">' + lift + '</td>' +
         '<td class="wrap">' + esc(lessonText(r)) + '</td>' + statusMemo + '</tr>';

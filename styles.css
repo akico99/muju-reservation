@@ -470,6 +470,8 @@ label > .stepper { align-self: flex-start; }
   .print-table td { height: 40px; }
   .print-table th { background: #eee; font-size: 12px; padding: 5px; }
   .print-table td.wrap { white-space: normal; overflow-wrap: anywhere; }
+  /* 날짜·시간 칸은 띄어쓰기에서 줄을 바꾼다 (12/31 · 전일이용자) */
+  .print-table td.when { word-break: keep-all; }
   .print-table tr { break-inside: avoid; }
   .print-table td.num { text-align: right; }
   .print-table .c-no { width: 5%; }
@@ -490,16 +492,19 @@ label > .stepper { align-self: flex-start; }
   .p-npay { color: #13853a; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   /* 도착시간 전일이용자: 시간 칸을 빨간 글씨로 */
   .p-prev-day { color: #c62828; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  /* 전체 매장 인쇄: 매장마다 새 장은 그대로 두고, 매장별 [요약 + 명단]을 반 크기로 줄인다 (줄 높이 절반) */
-  .print-page.half .print-title { font-size: 13px; margin-bottom: 3px; }
-  .print-page.half .summary { margin-bottom: 4px; }
-  .print-page.half .summary h2, .print-page.half .summary th, .print-page.half .summary td, .print-page.half .summary-extra { font-size: 10px; }
-  .print-page.half .summary th, .print-page.half .summary td { padding: 0 8px; }
-  .print-page.half .p-legend { font-size: 9px; margin-bottom: 2px; }
-  .print-page.half .p-loyal { font-size: 10px; }
-  .print-page.half .print-table { font-size: 10px; }
-  .print-page.half .print-table th { font-size: 9px; padding: 2px 4px; }
-  .print-page.half .print-table td { height: 20px; padding: 2px 4px; }
+  /* 전체 매장 인쇄: 매장마다 새 장은 그대로 두고, 매장별 [요약 + 명단]을 작게 찍는다 (예전 반 크기 값의 1.5배, 줄 높이 30px) */
+  .print-page.half .print-title { font-size: 19.5px; margin-bottom: 4.5px; }
+  .print-page.half .summary { margin-bottom: 6px; }
+  .print-page.half .summary h2, .print-page.half .summary th, .print-page.half .summary td, .print-page.half .summary-extra { font-size: 15px; }
+  .print-page.half .summary th, .print-page.half .summary td { padding: 0 12px; }
+  .print-page.half .p-legend { font-size: 13.5px; margin-bottom: 3px; }
+  .print-page.half .p-loyal { font-size: 15px; }
+  .print-page.half .print-table { font-size: 15px; }
+  .print-page.half .print-table th { font-size: 13.5px; padding: 3px 6px; }
+  .print-page.half .print-table td { height: 30px; padding: 3px 6px; }
+  /* 글자가 커진 만큼 시간 칸을 넓혀 '전일이용자'가 한 줄에 들어가게 (인원 칸에서 3%) */
+  .print-page.half .print-table .c-time { width: 13%; }
+  .print-page.half .print-table .c-lift { width: 31%; }
 }
 
 
