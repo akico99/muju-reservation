@@ -805,10 +805,10 @@ function renderPrint(rows, printRows, extras) {
   var legend = '<span class="p-legend">' + legendMarks + '</span>';
   // 매장 탭 인쇄는 Npay도 녹색으로 구분한다
   var storeLegend = '<span class="p-legend">' + legendMarks + ' · <span class="p-npay">녹색 글씨</span> Npay</span>';
-  // half: 전체 매장 인쇄의 매장별 장. 매장마다 새 장에서 시작하고, 명단을 작게 찍는다 (크기는 styles.css의 .print-page.half)
-  function page(title, sumRows, listRows, half) {
-    return '<section class="print-page' + (half ? ' half' : '') + '"><h1 class="print-title">' + esc(period + ' · ' + title) + '</h1>' + summaryHtml(sumRows, extras) +
-      (listRows ? (listRows.length ? (half ? legend : storeLegend) + printTableHtml(listRows, extras, !half) : '<p class="muted">인쇄할 예약이 없습니다.</p>') : '') + '</section>';
+  // allStores: 전체 매장 인쇄의 매장별 장. 매장마다 새 장에서 시작하고, 크기는 매장 탭 인쇄와 같다 (예약상태·메모 칸과 Npay 녹색만 없음)
+  function page(title, sumRows, listRows, allStores) {
+    return '<section class="print-page"><h1 class="print-title">' + esc(period + ' · ' + title) + '</h1>' + summaryHtml(sumRows, extras) +
+      (listRows ? (listRows.length ? (allStores ? legend : storeLegend) + printTableHtml(listRows, extras, !allStores) : '<p class="muted">인쇄할 예약이 없습니다.</p>') : '') + '</section>';
   }
   var html;
   if (state.storeFilter === 'all') {
