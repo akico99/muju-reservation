@@ -264,13 +264,14 @@ $('#login-form').addEventListener('submit', async function (e) {
   }
   $('#login-pw').value = '';
   localStorage.setItem('autoLogin', $('#login-keep').checked ? '1' : '0');
-  await startApp();
+  await startApp().catch(fail);
 });
 
+// 로그아웃은 이 기기만 끝낸다 (scope: 'local'). 기본값(global)은 같은 계정으로 로그인한 다른 기기까지 모두 끊는다
 async function logout() {
   if (state.realtime) db.removeChannel(state.realtime);
   state.realtime = null;
-  await db.auth.signOut();
+  await db.auth.signOut({ scope: 'local' });
   location.hash = '';
   showLogin();
 }
@@ -292,8 +293,10 @@ setInterval(function () {
 async function startApp() {
   touchActivity();
   var meRes = await db.from('staff').select('*').eq('user_id', (await db.auth.getUser()).data.user.id).maybeSingle();
-  if (meRes.error || !meRes.data || !meRes.data.active) {
-    await db.auth.signOut();
+  // 연결 오류는 로그아웃하지 않는다 (로그인은 그대로 두고 다시 열면 이어서 쓴다)
+  if (meRes.error) throw meRes.error;
+  if (!meRes.data || !meRes.data.active) {
+    await db.auth.signOut({ scope: 'local' });
     showLogin();
     $('#login-error').textContent = '직원 계정이 아니거나 사용이 중지된 계정입니다.';
     return;
@@ -2438,7 +2441,7 @@ function openStaff(s) {
   var session = (await db.auth.getSession()).data.session;
   var last = Number(localStorage.getItem('lastActivity') || 0);
   if (session && !autoLogin() && last && Date.now() - last > IDLE_LOGOUT_MS) {
-    await db.auth.signOut();
+    await db.auth.signOut({ scope: 'local' });
     session = null;
   }
   if (session) await startApp().catch(function (err) { fail(err); showLogin(); });
