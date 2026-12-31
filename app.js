@@ -103,8 +103,9 @@ function storeTag(id) {
 function isNolleowa(storeId) { return Number(storeId) === NOLLEOWA_STORE_ID; }
 // 국가대표·스카이·초이스 중 문자 발신번호가 설정된 매장 (미입금으로 등록 → 입금 안내, 미입금 → 예약 완료 등으로 변경 → 예약 완료 안내)
 function storeSmsOn(storeId) { return !isNolleowa(storeId) && !!store(storeId).sms_sender; }
-// 미입금에서 이 상태로 바뀌면 예약 완료 안내 문자가 나간다 ('입금'은 예전 기록에만 남은 상태, 'SB예약완료'는 문자를 보내지 않음)
-var CONFIRM_FROM_UNPAID = ['예약 완료', '부분입금', '입금', 'Npay'];
+// 미입금에서 이 상태로 바뀌면 예약 완료 안내 문자가 나간다 ('입금'은 예전 기록에만 남은 상태, 'SB예약완료'는 문자를 보내지 않음).
+// DB 트리거 reservation_notify_trigger의 목록과 같아야 한다
+var CONFIRM_FROM_UNPAID = ['예약 완료', '강습+예약금완료', '부분입금', '입금', 'Npay'];
 // 이 상태 변경으로 예약 완료 안내 문자가 나가는가. 스카이는 예약금이 없어 '예약 완료'로 등록·변경할 때도 나간다 (before가 없으면 새 등록)
 function sendsConfirmSms(storeId, before, after) {
   if (Number(storeId) === 2 && after === '예약 완료' && before !== '예약 완료') return true;
@@ -123,13 +124,14 @@ function smsBytes(text) {
   for (var i = 0; i < text.length; i += 1) n += text.charCodeAt(i) <= 0x7f ? 1 : 2;
   return n;
 }
-// 예약상태별 색: 미입금 빨강, 부분입금 노랑, 입금·예약 완료 초록, SB예약완료 보라, Npay 네이버 초록, 취소 회색
+// 예약상태별 색: 미입금 빨강, 부분입금 노랑, 입금·예약 완료 초록, SB예약완료 보라, 강습+예약금완료 파랑, Npay 네이버 초록, 취소 회색
 var DEPOSIT_CLASS = {
   '미입금': 'unpaid', '예약 신청(미입금)': 'unpaid',
   '예약 완료(미입금)': 'deposit',
   '부분입금': 'partial',
   '입금': 'paid', '예약 완료': 'paid',
   'SB예약완료': 'lesson',
+  '강습+예약금완료': 'lessonpaid',
   'Npay': 'npay',
   '취소': 'cancel'
 };

@@ -166,6 +166,7 @@ select.dep option { background: #fff; color: var(--ink); font-weight: 500; }
 .dep.partial { background-color: #f6c343; color: #3a2a00; }
 .dep.paid { background-color: #1f8a46; color: #fff; }
 .dep.lesson { background-color: #6d4fc2; color: #fff; }
+.dep.lessonpaid { background-color: #1d6fb8; color: #fff; }
 /* 국가대표 강습 입금 요청 문자: 보낼 금액 또는 보낼 수 없는 까닭 */
 .lesson-sms-note { font-size: 15px; font-weight: 700; color: var(--accent); }
 .lesson-sms-note.warn { color: var(--danger); }
