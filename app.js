@@ -1679,6 +1679,8 @@ async function openEditor(existing, prefill) {
           '<label>도착시간<select name="visit_time">' + timeOptions(r.visit_time) + '</select></label>' +
         '</div>' +
       '</section>' +
+      // 새 예약: 고객을 고르거나 전화번호를 넣으면 기본 정보 아래에 이 매장 예약 이력이 나온다 (예약 수정은 맨 위)
+      (existing ? '' : '<div id="stay-box"></div>') +
       '<section class="panel"><h3>인원 정보</h3>' +
         (legacyItems.length ? '<div class="notice info">예전 사이트 권종: ' + legacyItems.map(function (it) {
           return esc(it.ticket_type) + ' 대' + (it.adult_count || 0) + '×' + won(it.adult_price) + ' 소' + (it.child_count || 0) + '×' + won(it.child_price);
@@ -1912,8 +1914,12 @@ async function openEditor(existing, prefill) {
   async function lookupCustomer() {
     var box = $('#customer-info', sheet);
     var phone = digits(field('phone').value);
+    if (!existing) $('#stay-box', sheet).innerHTML = '';
     if (phone.length < 9) { box.innerHTML = ''; return; }
     var sid = currentStore();
+    if (!existing) {
+      loadStay({ store_id: sid, phone_norm: phone, name: field('name').value.trim(), phone: field('phone').value, visit_date: field('visit_date').value }, sheet, formChanged);
+    }
     var results = await Promise.all([
       db.rpc('phone_store_visits', { p_phone: phone }),
       db.from('reservations').select('id,name,visit_time').eq('store_id', sid).eq('phone_norm', phone).eq('visit_date', field('visit_date').value).is('deleted_at', null),
@@ -2135,17 +2141,19 @@ function showSavedSummary(r, noticeText) {
 
 // 예약 이력: 예약 수정 화면 맨 위에 같은 고객(같은 매장·같은 번호)의 예약을 늘 보여 준다 (이용일 최근순, 최대 12건).
 // 날짜를 이어서 예약했으면 (예: 25·26·27일) 그 기간을 제목에 적고 해당 줄을 표시한다. 다른 예약을 누르면 그 예약을 연다.
+// 새 예약(r.id 없음)이면 그 고객의 이 매장 예약을 보여 주고, 등록하려는 날짜와 이어지는 예약이 있으면 연속 이용으로 표시한다.
 var HISTORY_LIMIT = 12;
 async function loadStay(r, sheet, formChanged) {
   var box = $('#stay-box', sheet);
   if (!box || !r.phone_norm) return;
+  var isNew = !r.id;
   var res = await db.from('reservations').select('*', { count: 'exact' }).eq('store_id', r.store_id).eq('phone_norm', r.phone_norm).is('deleted_at', null)
     .order('visit_date', { ascending: false }).order('visit_time').limit(HISTORY_LIMIT);
   if (res.error) return console.warn(res.error);
   var list = res.data;
   // 오래된 예약을 열었으면 최근 12건에 없을 수 있으니 보고 있는 예약도 넣는다
-  if (!list.some(function (x) { return x.id === r.id; })) list = list.concat([r]);
-  var dates = Array.from(new Set(list.map(function (x) { return x.visit_date; }))).sort();
+  if (!isNew && !list.some(function (x) { return x.id === r.id; })) list = list.concat([r]);
+  var dates = Array.from(new Set(list.map(function (x) { return x.visit_date; }).concat([r.visit_date]))).sort();
   var at = dates.indexOf(r.visit_date);
   var first = at, last = at;
   while (first > 0 && daysBetween(dates[first - 1], dates[first]) === 1) first--;
@@ -2155,6 +2163,7 @@ async function loadStay(r, sheet, formChanged) {
   var extras = await loadExtras(list);
   if (!box.isConnected) return;
   var total = Math.max(res.count || 0, list.length);
+  var emptyNote = isNew ? (list.length ? '' : '이 매장 예약 기록이 없습니다.') : (list.length === 1 ? '이 매장의 다른 예약이 없습니다.' : '');
   box.innerHTML = '<section class="panel stay"><h3>예약 이력 <span class="stay-range">' + esc(store(r.store_id).name) + ' ' + total + '건' +
       (days > 1 ? ' · 연속 이용 ' + esc(dateLabel(dates[first])) + ' ~ ' + esc(dateLabel(dates[last])) + ' (' + days + '일)' : sameDay > 1 ? ' · 같은 날 ' + sameDay + '건' : '') + '</span></h3>' +
     '<div class="stay-list">' + list.map(function (x) {
@@ -2169,7 +2178,7 @@ async function loadStay(r, sheet, formChanged) {
         '<span class="dep ' + depClass(x.deposit_status) + '">' + esc(x.deposit_status) + '</span>' +
       '</button>';
     }).join('') + '</div>' +
-    (list.length === 1 ? '<p class="muted">이 매장의 다른 예약이 없습니다.</p>' : '') +
+    (emptyNote ? '<p class="muted">' + emptyNote + '</p>' : '') +
     (total > list.length ? '<p class="muted">최근 ' + HISTORY_LIMIT + '건만 보여 줍니다.</p>' : '') +
     '<button type="button" class="btn small" id="stay-all">이 고객 전체 예약 내역</button></section>';
   function leaveOk(where) {
